@@ -7,6 +7,7 @@ import {
   GitBranch,
   HelpCircle,
   Maximize2,
+  PhoneCall,
   RotateCcw,
   ShieldCheck,
   Wrench,
@@ -41,11 +42,15 @@ interface LiveTrackDiagramProps {
   onSelectPlatform: (platformId: string) => void;
   onSelectSignal: (signalId: string) => void;
   onTogglePoint: (pointId: string) => void;
+  onOneClickSignal: (train: WorldTrainState, routeId: string, platformId?: string) => void;
+  onCancelRoute: (routeId: string) => void;
   onRequestRouteLock: (train: WorldTrainState, routeId: string, platformId?: string) => void;
   onRequestSignalClearance: (signalId: string) => void;
   onSetSignalDanger: (signalId: string) => void;
   onAuthorizeCallingOn: (routeId: string) => void;
   onRepairSignalFault: (signalId: string) => void;
+  onRepairPointFault: (pointId: string) => void;
+  onContactDriver: (train: WorldTrainState) => void;
 }
 
 const Y_UP_LOOP = 78;
@@ -57,47 +62,61 @@ const CIRCUIT_GEOMETRY: Record<
   string,
   { x1: number; y1: number; x2: number; y2: number; labelX: number; labelY: number; beginnerName: string }
 > = {
-  T_UP_APP: { x1: 28, y1: Y_UP_MAIN, x2: 205, y2: Y_UP_MAIN, labelX: 116, labelY: 122, beginnerName: 'West Exit Block (Line 1)' },
-  T_DN_APP: { x1: 28, y1: Y_DN_MAIN, x2: 205, y2: Y_DN_MAIN, labelX: 116, labelY: 288, beginnerName: 'West Arrival Block (Line 2)' },
-  T_THROAT_NW: { x1: 205, y1: Y_UP_MAIN, x2: 375, y2: Y_UP_MAIN, labelX: 290, labelY: 122, beginnerName: 'West Departure Throat' },
-  T_THROAT_W: { x1: 205, y1: Y_DN_MAIN, x2: 375, y2: Y_DN_MAIN, labelX: 290, labelY: 288, beginnerName: 'West Arrival Throat' },
-  T_PF1: { x1: 375, y1: Y_UP_LOOP, x2: 745, y2: Y_UP_LOOP, labelX: 560, labelY: 56, beginnerName: 'Platform 1 Track (Loop)' },
-  T_PF2: { x1: 375, y1: Y_UP_MAIN, x2: 745, y2: Y_UP_MAIN, labelX: 560, labelY: 122, beginnerName: 'Platform 2 Track (Main Line 1)' },
-  T_PF3: { x1: 375, y1: Y_DN_MAIN, x2: 745, y2: Y_DN_MAIN, labelX: 560, labelY: 288, beginnerName: 'Platform 3 Track (Main Line 2)' },
-  T_PF4: { x1: 375, y1: Y_DN_LOOP, x2: 745, y2: Y_DN_LOOP, labelX: 560, labelY: 352, beginnerName: 'Platform 4 Track (Loop)' },
-  T_THROAT_NE: { x1: 745, y1: Y_UP_MAIN, x2: 915, y2: Y_UP_MAIN, labelX: 830, labelY: 122, beginnerName: 'East Arrival Throat' },
-  T_THROAT_E: { x1: 745, y1: Y_DN_MAIN, x2: 915, y2: Y_DN_MAIN, labelX: 830, labelY: 288, beginnerName: 'East Departure Throat' },
-  T_UP_DEP: { x1: 915, y1: Y_UP_MAIN, x2: 1092, y2: Y_UP_MAIN, labelX: 1004, labelY: 122, beginnerName: 'East Arrival Block (Line 1)' },
-  T_DN_DEP: { x1: 915, y1: Y_DN_MAIN, x2: 1092, y2: Y_DN_MAIN, labelX: 1004, labelY: 288, beginnerName: 'East Departure Block (Line 2)' },
+  T_UP_APP: { x1: 28, y1: Y_UP_MAIN, x2: 205, y2: Y_UP_MAIN, labelX: 116, labelY: 122, beginnerName: 'West Exit Track' },
+  T_DN_APP: { x1: 28, y1: Y_DN_MAIN, x2: 205, y2: Y_DN_MAIN, labelX: 116, labelY: 288, beginnerName: 'West Arrival Track' },
+  T_THROAT_NW: { x1: 205, y1: Y_UP_MAIN, x2: 375, y2: Y_UP_MAIN, labelX: 290, labelY: 122, beginnerName: 'West Exit Switch' },
+  T_THROAT_W: { x1: 205, y1: Y_DN_MAIN, x2: 375, y2: Y_DN_MAIN, labelX: 290, labelY: 288, beginnerName: 'West Entry Switch' },
+  T_PF1: { x1: 375, y1: Y_UP_LOOP, x2: 745, y2: Y_UP_LOOP, labelX: 560, labelY: 56, beginnerName: 'Platform 1 Track' },
+  T_PF2: { x1: 375, y1: Y_UP_MAIN, x2: 745, y2: Y_UP_MAIN, labelX: 560, labelY: 122, beginnerName: 'Platform 2 Track' },
+  T_PF3: { x1: 375, y1: Y_DN_MAIN, x2: 745, y2: Y_DN_MAIN, labelX: 560, labelY: 288, beginnerName: 'Platform 3 Track' },
+  T_PF4: { x1: 375, y1: Y_DN_LOOP, x2: 745, y2: Y_DN_LOOP, labelX: 560, labelY: 352, beginnerName: 'Platform 4 Track' },
+  T_THROAT_NE: { x1: 745, y1: Y_UP_MAIN, x2: 915, y2: Y_UP_MAIN, labelX: 830, labelY: 122, beginnerName: 'East Entry Switch' },
+  T_THROAT_E: { x1: 745, y1: Y_DN_MAIN, x2: 915, y2: Y_DN_MAIN, labelX: 830, labelY: 288, beginnerName: 'East Exit Switch' },
+  T_UP_DEP: { x1: 915, y1: Y_UP_MAIN, x2: 1092, y2: Y_UP_MAIN, labelX: 1004, labelY: 122, beginnerName: 'East Arrival Track' },
+  T_DN_DEP: { x1: 915, y1: Y_DN_MAIN, x2: 1092, y2: Y_DN_MAIN, labelX: 1004, labelY: 288, beginnerName: 'East Exit Track' },
 };
 
-const SIGNAL_POSITIONS: Record<string, { x: number; y: number; dir: 'RIGHT' | 'LEFT' }> = {
-  S1: { x: 196, y: Y_DN_MAIN + 26, dir: 'RIGHT' },
-  S2: { x: 924, y: Y_UP_MAIN - 26, dir: 'LEFT' },
-  S3: { x: 732, y: Y_DN_MAIN + 26, dir: 'RIGHT' },
-  S4: { x: 732, y: Y_DN_LOOP + 26, dir: 'RIGHT' },
-  S5: { x: 388, y: Y_UP_MAIN - 26, dir: 'LEFT' },
-  S6: { x: 388, y: Y_UP_LOOP - 26, dir: 'LEFT' },
-  SH1: { x: 344, y: Y_DN_LOOP + 24, dir: 'RIGHT' },
-  SH2: { x: 776, y: Y_UP_LOOP - 24, dir: 'LEFT' },
+const SIGNAL_POSITIONS: Record<
+  string,
+  { x: number; y: number; dir: 'RIGHT' | 'LEFT'; beginnerShort: string }
+> = {
+  S1: { x: 196, y: Y_DN_MAIN + 26, dir: 'RIGHT', beginnerShort: 'Home Signal' },
+  S2: { x: 924, y: Y_UP_MAIN - 26, dir: 'LEFT', beginnerShort: 'Home Signal' },
+  S3: { x: 732, y: Y_DN_MAIN + 26, dir: 'RIGHT', beginnerShort: 'PF 3 Signal' },
+  S4: { x: 732, y: Y_DN_LOOP + 26, dir: 'RIGHT', beginnerShort: 'PF 4 Signal' },
+  S5: { x: 388, y: Y_UP_MAIN - 26, dir: 'LEFT', beginnerShort: 'PF 2 Signal' },
+  S6: { x: 388, y: Y_UP_LOOP - 26, dir: 'LEFT', beginnerShort: 'PF 1 Signal' },
+  SH1: { x: 344, y: Y_DN_LOOP + 24, dir: 'RIGHT', beginnerShort: 'Yard Signal' },
+  SH2: { x: 776, y: Y_UP_LOOP - 24, dir: 'LEFT', beginnerShort: 'Yard Signal' },
 };
 
 const POINT_POSITIONS: Record<
   string,
-  { x: number; y: number; divergeX: number; divergeY: number }
+  { x: number; y: number; divergeX: number; divergeY: number; beginnerShort: string }
 > = {
-  P101: { x: 285, y: Y_UP_MAIN, divergeX: 375, divergeY: Y_UP_LOOP },
-  P102: { x: 285, y: Y_DN_MAIN, divergeX: 375, divergeY: Y_DN_LOOP },
-  P103: { x: 835, y: Y_DN_MAIN, divergeX: 745, divergeY: Y_DN_LOOP },
-  P104: { x: 835, y: Y_UP_MAIN, divergeX: 745, divergeY: Y_UP_LOOP },
+  P101: { x: 285, y: Y_UP_MAIN, divergeX: 375, divergeY: Y_UP_LOOP, beginnerShort: 'West Switch' },
+  P102: { x: 285, y: Y_DN_MAIN, divergeX: 375, divergeY: Y_DN_LOOP, beginnerShort: 'West Switch' },
+  P103: { x: 835, y: Y_DN_MAIN, divergeX: 745, divergeY: Y_DN_LOOP, beginnerShort: 'East Switch' },
+  P104: { x: 835, y: Y_UP_MAIN, divergeX: 745, divergeY: Y_UP_LOOP, beginnerShort: 'East Switch' },
 };
 
 const BEGINNER_GLOSSARY = [
-  { term: 'Signals', desc: 'Control train movement authority. You must lock a route first, then explicitly Request Signal Clearance.' },
-  { term: 'Points', desc: 'Track switches that align trains onto either Main Line (Straight) or Loop Line (Diverging).' },
-  { term: 'Routes & Route Locking', desc: 'Locks points and checks occupancy along a safe path before any signal is allowed to clear.' },
-  { term: 'Loop Lines', desc: 'Side platform tracks (Platform 1 & 4) used to hold slow freight or passenger trains for fast overtakes.' },
-  { term: 'Block Sections', desc: 'Track segments between stations where only one train is allowed at a time for safe separation.' },
+  {
+    term: 'Give Entry Signal',
+    desc: 'Click one button to automatically check the track, line up the switches, and turn the Home Signal green or yellow so an arriving train can enter.',
+  },
+  {
+    term: 'Send Train',
+    desc: 'When a train at a platform is ready to leave, click Send Train to check the exit track and turn the Departure Signal green.',
+  },
+  {
+    term: 'Home Signal & Platform Signals',
+    desc: 'Home Signals guard the entrance to the station. Platform Signals let stopped trains depart onto the main line.',
+  },
+  {
+    term: 'Side Loop Platforms (PF 1 & 4)',
+    desc: 'Use Platforms 1 and 4 to park slower freight or passenger trains so fast Vande Bharat or Express trains can pass smoothly on Platforms 2 and 3.',
+  },
 ];
 
 function computeTrainDiagramPos(train: WorldTrainState, stationKm: number) {
@@ -146,11 +165,15 @@ export const LiveTrackDiagram: React.FC<LiveTrackDiagramProps> = ({
   onSelectPlatform,
   onSelectSignal,
   onTogglePoint,
+  onOneClickSignal,
+  onCancelRoute,
   onRequestRouteLock,
   onRequestSignalClearance,
   onSetSignalDanger,
   onAuthorizeCallingOn,
   onRepairSignalFault,
+  onRepairPointFault,
+  onContactDriver,
 }) => {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -180,6 +203,11 @@ export const LiveTrackDiagram: React.FC<LiveTrackDiagramProps> = ({
     [interlocking.signals, selectedSignalId]
   );
 
+  const faultedPoint = useMemo(
+    () => interlocking.points.find((p) => p.faulted || p.detectionVerified === false) || null,
+    [interlocking.points]
+  );
+
   const lockedRoutesCount = useMemo(
     () => interlocking.signals.filter((s) => s.lockedRouteId || s.activeRouteId).length,
     [interlocking.signals]
@@ -188,25 +216,53 @@ export const LiveTrackDiagram: React.FC<LiveTrackDiagramProps> = ({
   const getCircuitVisual = (tcId: string) => {
     const tc = interlocking.circuits.find((c) => c.id === tcId);
     if (!tc) {
-      return { stroke: '#10B981', statusText: 'FREE', width: 5, dashed: false };
+      return {
+        stroke: '#10B981',
+        statusText: operatingMode === 'BEGINNER' ? 'Free' : 'FREE',
+        width: 5,
+        dashed: false,
+      };
     }
     if (tc.blockedForMaintenance) {
-      return { stroke: '#64748B', statusText: 'BLOCKED', width: 6, dashed: true };
+      return {
+        stroke: '#64748B',
+        statusText: operatingMode === 'BEGINNER' ? 'Closed' : 'BLOCKED',
+        width: 6,
+        dashed: true,
+      };
     }
     if (tc.occupiedBy) {
-      return { stroke: '#EF4444', statusText: operatingMode === 'BEGINNER' ? 'TRACK OCCUPIED' : 'OCC', width: 8, dashed: false };
+      return {
+        stroke: '#EF4444',
+        statusText: operatingMode === 'BEGINNER' ? 'Track in Use' : 'OCC',
+        width: 8,
+        dashed: false,
+      };
     }
     if (tc.lockedRouteId) {
-      return { stroke: '#F59E0B', statusText: 'LOCKED', width: 7, dashed: false };
+      return {
+        stroke: '#F59E0B',
+        statusText: operatingMode === 'BEGINNER' ? 'Path Ready' : 'LOCKED',
+        width: 7,
+        dashed: false,
+      };
     }
-    return { stroke: '#10B981', statusText: operatingMode === 'BEGINNER' ? 'CLEAR' : 'FREE', width: 5, dashed: false };
+    return {
+      stroke: '#10B981',
+      statusText: operatingMode === 'BEGINNER' ? 'Free' : 'FREE',
+      width: 5,
+      dashed: false,
+    };
   };
+
+  const isSelectedAtPlatform = useMemo(() => {
+    if (!selectedTrain) return false;
+    return Math.abs(selectedTrain.distanceKm - selectedTier.km) <= 0.25;
+  }, [selectedTrain, selectedTier.km]);
 
   const compatibleRoutesForSelected = useMemo(() => {
     if (!selectedTrain) return [];
-    const relKm = selectedTrain.distanceKm - selectedTier.km;
-    const isAtPlatform = Math.abs(relKm) <= 0.25;
-    if (isAtPlatform) {
+    if (isSelectedAtPlatform) {
       const pf = platformAllocations[selectedTrain.id] || selectedTrain.assignedPlatform;
       if (pf === 'PF-1') return KZJ_ROUTES.filter((r) => r.id === 'R_UP_START_PF1');
       if (pf === 'PF-2') return KZJ_ROUTES.filter((r) => r.id === 'R_UP_START_PF2');
@@ -216,85 +272,82 @@ export const LiveTrackDiagram: React.FC<LiveTrackDiagramProps> = ({
     return KZJ_ROUTES.filter(
       (r) => r.direction === selectedTrain.direction && Boolean(r.platform) && !r.isShunt
     );
-  }, [selectedTrain, selectedTier.km, platformAllocations]);
+  }, [selectedTrain, isSelectedAtPlatform, platformAllocations]);
 
-  // Signals that currently have a locked route ready for Stage 2 Signal Clearance
+  // Primary route matching the selected train's assigned platform
+  const primaryRouteForSelected = useMemo(() => {
+    if (!selectedTrain || compatibleRoutesForSelected.length === 0) return null;
+    const assignedPf = platformAllocations[selectedTrain.id] || selectedTrain.assignedPlatform;
+    return (
+      compatibleRoutesForSelected.find((r) => r.platform === assignedPf) ||
+      compatibleRoutesForSelected[0]
+    );
+  }, [selectedTrain, compatibleRoutesForSelected, platformAllocations]);
+
   const lockedAwaitingSignals = useMemo(
     () => interlocking.signals.filter((s) => s.lockedRouteId && s.aspect === 'RED'),
     [interlocking.signals]
   );
 
-  // Current workflow step highlight (1-4 summary of 11-step workflow)
-  const workflowStep = lockedAwaitingSignals.length > 0
-    ? 4
-    : selectedTrain && compatibleRoutesForSelected.some((r) => {
-        const s = interlocking.signals.find((sig) => sig.id === r.signalId);
-        return s?.activeRouteId === r.id;
-      })
-    ? 5
-    : selectedTrain
-    ? 3
-    : 1;
-
   return (
     <div className="flex flex-col h-full bg-[#090E18] border border-slate-800/90 rounded-xl overflow-hidden">
-      {/* Diagram Toolbar + Track Colour System Legend */}
+      {/* Diagram Toolbar + Track Colour Legend */}
       <div className="px-4 py-2 bg-[#0E1523]/95 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2">
             <Compass className="w-4 h-4 text-amber-400" />
             <span className="font-display text-base font-bold tracking-wide text-slate-50">
-              {selectedTier.stationName} ({selectedTier.stationCode}) · Live Track Diagram
+              {selectedTier.stationName} · Track Map
             </span>
           </div>
 
           <div className="hidden xl:flex items-center gap-3 text-[11px] font-medium text-slate-300 border-l border-slate-800 pl-3">
             <span className="flex items-center gap-1.5">
               <span className="w-3 h-1.5 rounded-full bg-emerald-500" />
-              <span>Available</span>
+              <span>Track Free</span>
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-3 h-1.5 rounded-full bg-red-500" />
-              <span>Track Occupied</span>
+              <span>{operatingMode === 'BEGINNER' ? 'Track in Use' : 'Track Occupied'}</span>
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-3 h-1.5 rounded-full bg-amber-400" />
-              <span>Route Locked</span>
+              <span>{operatingMode === 'BEGINNER' ? 'Train Path Ready' : 'Route Locked'}</span>
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-3 h-1.5 rounded-full bg-slate-500" />
-              <span>Blocked</span>
+              <span>Closed</span>
             </span>
           </div>
         </div>
 
-        {/* Glossary Help, 3D Camera Toggle, Zoom/Pan */}
+        {/* Help, 3D Camera Toggle, Zoom/Pan */}
         <div className="flex items-center gap-1.5 text-xs">
           <button
             type="button"
             onClick={() => setShowGlossary((g) => !g)}
-            className={`px-2.5 py-1.5 rounded-lg border font-medium flex items-center gap-1 transition-colors ${
+            className={`px-2.5 py-1.5 rounded-lg border font-medium flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
               showGlossary
                 ? 'bg-sky-600 border-sky-500 text-white'
                 : 'bg-[#121B2D] border-slate-700 text-slate-200 hover:border-slate-500'
             }`}
-            title="Railway Terms & Workflow Guide"
+            title="How to Play Guide"
           >
             <HelpCircle className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Guide</span>
+            <span className="hidden sm:inline">How to Play</span>
           </button>
 
           <button
             type="button"
             onClick={onToggle3dPreview}
-            className={`px-2.5 py-1.5 rounded-lg border font-medium flex items-center gap-1.5 transition-colors ${
+            className={`px-2.5 py-1.5 rounded-lg border font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
               show3dPreview
                 ? 'bg-amber-500 border-amber-400 text-slate-950 font-semibold'
                 : 'bg-[#121B2D] border-slate-700 text-slate-200 hover:border-slate-500'
             }`}
           >
             <Camera className="w-3.5 h-3.5" />
-            <span>{show3dPreview ? 'Hide 3D Station' : '3D Station View'}</span>
+            <span>{show3dPreview ? 'Hide 3D View' : '3D Station'}</span>
           </button>
 
           <div className="flex items-center bg-[#0A101B] border border-slate-700/80 rounded-lg p-0.5">
@@ -324,7 +377,7 @@ export const LiveTrackDiagram: React.FC<LiveTrackDiagramProps> = ({
                 setPan({ x: 0, y: 0 });
               }}
               className="p-1.5 rounded hover:bg-slate-800 text-slate-300"
-              title="Reset Pan & Zoom"
+              title="Reset Map View"
             >
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
@@ -384,34 +437,34 @@ export const LiveTrackDiagram: React.FC<LiveTrackDiagramProps> = ({
 
             <rect width="1120" height="415" fill="url(#gridPattern)" />
 
-            {/* Zone Dividers & Block Section Headers */}
+            {/* Zone Dividers & Headers */}
             <line x1="205" y1="24" x2="205" y2="390" stroke="#1E293B" strokeDasharray="4 4" />
             <line x1="375" y1="24" x2="375" y2="390" stroke="#1E293B" strokeDasharray="4 4" />
             <line x1="745" y1="24" x2="745" y2="390" stroke="#1E293B" strokeDasharray="4 4" />
             <line x1="915" y1="24" x2="915" y2="390" stroke="#1E293B" strokeDasharray="4 4" />
 
             <text x="116" y="22" textAnchor="middle" fill="#64748B" fontSize="10" fontWeight="600">
-              WEST BLOCK SECTION
+              {operatingMode === 'BEGINNER' ? 'WEST APPROACH' : 'WEST BLOCK SECTION'}
             </text>
             <text x="290" y="22" textAnchor="middle" fill="#64748B" fontSize="10" fontWeight="600">
-              WEST POINTS & CROSSOVER
+              {operatingMode === 'BEGINNER' ? 'WEST SWITCHES' : 'WEST POINTS & CROSSOVER'}
             </text>
             <text x="560" y="22" textAnchor="middle" fill="#94A3B8" fontSize="11" fontWeight="700">
-              {selectedTier.stationName.toUpperCase()} ({selectedTier.stationCode}) PLATFORMS & YARD
+              {selectedTier.stationName.toUpperCase()} PLATFORMS
             </text>
             <text x="830" y="22" textAnchor="middle" fill="#64748B" fontSize="10" fontWeight="600">
-              EAST POINTS & CROSSOVER
+              {operatingMode === 'BEGINNER' ? 'EAST SWITCHES' : 'EAST POINTS & CROSSOVER'}
             </text>
             <text x="1004" y="22" textAnchor="middle" fill="#64748B" fontSize="10" fontWeight="600">
-              EAST BLOCK SECTION
+              {operatingMode === 'BEGINNER' ? 'EAST APPROACH' : 'EAST BLOCK SECTION'}
             </text>
 
             {/* Line Naming & Direction Indicators */}
             <text x="44" y="102" fill="#38BDF8" fontSize="10" fontWeight="600">
-              ← MAIN LINE 1 (UP LINE)
+              {operatingMode === 'BEGINNER' ? '← TRAINS GOING WEST' : '← MAIN LINE 1 (UP LINE)'}
             </text>
             <text x="44" y="314" fill="#F59E0B" fontSize="10" fontWeight="600">
-              MAIN LINE 2 (DOWN LINE) →
+              {operatingMode === 'BEGINNER' ? 'TRAINS GOING EAST →' : 'MAIN LINE 2 (DOWN LINE) →'}
             </text>
 
             {/* Interactive Platform Structures */}
@@ -420,25 +473,25 @@ export const LiveTrackDiagram: React.FC<LiveTrackDiagramProps> = ({
                 id: 'PF-1',
                 y: 42,
                 h: 24,
-                label: operatingMode === 'BEGINNER' ? 'PLATFORM 1 · UP LOOP LINE (PF-1)' : 'PF-1 · UP LOOP',
+                label: operatingMode === 'BEGINNER' ? 'PLATFORM 1 (SIDE LOOP)' : 'PF-1 · UP LOOP',
               },
               {
                 id: 'PF-2',
                 y: 158,
                 h: 28,
-                label: operatingMode === 'BEGINNER' ? 'PLATFORM 2 · MAIN LINE 1 (PF-2)' : 'PF-2 · UP MAIN',
+                label: operatingMode === 'BEGINNER' ? 'PLATFORM 2 (MAIN LINE)' : 'PF-2 · UP MAIN',
               },
               {
                 id: 'PF-3',
                 y: 218,
                 h: 28,
-                label: operatingMode === 'BEGINNER' ? 'PLATFORM 3 · MAIN LINE 2 (PF-3)' : 'PF-3 · DN MAIN',
+                label: operatingMode === 'BEGINNER' ? 'PLATFORM 3 (MAIN LINE)' : 'PF-3 · DN MAIN',
               },
               {
                 id: 'PF-4',
                 y: 344,
                 h: 24,
-                label: operatingMode === 'BEGINNER' ? 'PLATFORM 4 · DOWN LOOP LINE (PF-4)' : 'PF-4 · DN LOOP',
+                label: operatingMode === 'BEGINNER' ? 'PLATFORM 4 (SIDE LOOP)' : 'PF-4 · DN LOOP',
               },
             ].map((pf) => {
               const isSel = selectedPlatformId === pf.id;
@@ -542,7 +595,7 @@ export const LiveTrackDiagram: React.FC<LiveTrackDiagramProps> = ({
               );
             })}
 
-            {/* Interactive Railway Points (P101-P104) */}
+            {/* Interactive Track Switches / Points */}
             {interlocking.points.map((pt) => {
               const pos = POINT_POSITIONS[pt.id];
               if (!pos) return null;
@@ -561,7 +614,9 @@ export const LiveTrackDiagram: React.FC<LiveTrackDiagramProps> = ({
                     cy={pos.y}
                     r="11.5"
                     fill="#0B1220"
-                    stroke={isFaulted ? '#EA580C' : isLocked ? '#F59E0B' : isRev ? '#38BDF8' : '#10B981'}
+                    stroke={
+                      isFaulted ? '#EA580C' : isLocked ? '#F59E0B' : isRev ? '#38BDF8' : '#10B981'
+                    }
                     strokeWidth="2.5"
                   />
                   <text
@@ -569,11 +624,11 @@ export const LiveTrackDiagram: React.FC<LiveTrackDiagramProps> = ({
                     y={pos.y + 3.5}
                     textAnchor="middle"
                     fill="#F8FAFC"
-                    fontSize="9"
+                    fontSize="8.5"
                     fontWeight="bold"
                     fontFamily="JetBrains Mono, monospace"
                   >
-                    {isFaulted ? '!' : isRev ? 'R' : 'N'}
+                    {isFaulted ? '!' : isRev ? 'LOOP' : 'STR'}
                   </text>
                   <text
                     x={pos.x}
@@ -583,18 +638,24 @@ export const LiveTrackDiagram: React.FC<LiveTrackDiagramProps> = ({
                     fontSize="8.5"
                     fontFamily="JetBrains Mono, monospace"
                   >
-                    {pt.id} {isFaulted ? 'FAULT' : isRev ? '(DIV)' : '(STR)'}
+                    {operatingMode === 'BEGINNER'
+                      ? isFaulted
+                        ? 'Needs Fix'
+                        : pos.beginnerShort
+                      : `${pt.id} ${isFaulted ? 'FAULT' : isRev ? '(DIV)' : '(STR)'}`}
                   </text>
                 </g>
               );
             })}
 
-            {/* Interactive Indian Railways Signals (S1-S6 + Shunt Signals SH1-SH2) */}
+            {/* Interactive Signals with Plain-English Names & Clear Colours */}
             {interlocking.signals.map((sig) => {
               const pos = SIGNAL_POSITIONS[sig.id];
               if (!pos) return null;
               const isSelected = selectedSignalId === sig.id;
-              const awaitingClear = Boolean(sig.lockedRouteId && sig.aspect === 'RED' && !sig.faulted);
+              const awaitingClear = Boolean(
+                sig.lockedRouteId && sig.aspect === 'RED' && !sig.faulted
+              );
               const isShunt = sig.type === 'SHUNT';
               const aspectFill = sig.faulted
                 ? '#EA580C'
@@ -606,17 +667,35 @@ export const LiveTrackDiagram: React.FC<LiveTrackDiagramProps> = ({
                 ? '#38BDF8'
                 : '#F59E0B';
 
-              const shortText = sig.faulted
-                ? 'FAULT'
-                : sig.aspect === 'DOUBLE_YELLOW'
-                ? 'DBL YEL'
-                : sig.aspect === 'CALLING_ON'
-                ? 'C-ON'
-                : sig.aspect === 'SHUNT_PROCEED'
-                ? 'SHUNT'
-                : awaitingClear
-                ? 'LOCKED·RED'
-                : sig.aspect;
+              const shortText =
+                operatingMode === 'BEGINNER'
+                  ? sig.faulted
+                    ? 'NEEDS FIX'
+                    : sig.aspect === 'GREEN'
+                    ? 'GREEN'
+                    : sig.aspect === 'RED'
+                    ? 'RED'
+                    : sig.aspect === 'CALLING_ON'
+                    ? 'SLOW'
+                    : sig.aspect === 'SHUNT_PROCEED'
+                    ? 'YARD'
+                    : 'YELLOW'
+                  : sig.faulted
+                  ? 'FAULT'
+                  : sig.aspect === 'DOUBLE_YELLOW'
+                  ? 'DBL YEL'
+                  : sig.aspect === 'CALLING_ON'
+                  ? 'C-ON'
+                  : sig.aspect === 'SHUNT_PROCEED'
+                  ? 'SHUNT'
+                  : awaitingClear
+                  ? 'LOCKED·RED'
+                  : sig.aspect;
+
+              const sigLabel =
+                operatingMode === 'BEGINNER'
+                  ? `${pos.beginnerShort} · ${shortText}`
+                  : `${sig.id} · ${shortText}`;
 
               return (
                 <g
@@ -635,9 +714,7 @@ export const LiveTrackDiagram: React.FC<LiveTrackDiagramProps> = ({
                     stroke={isSelected ? '#38BDF8' : awaitingClear ? '#F59E0B' : '#475569'}
                     strokeWidth={isSelected || awaitingClear ? 2.2 : 1.2}
                   />
-                  {/* Primary signal lamp */}
                   <circle cx={pos.x - 7} cy={pos.y} r="5.2" fill={aspectFill} />
-                  {/* Second lamp for Double Yellow or Calling-On indicator */}
                   {sig.aspect === 'DOUBLE_YELLOW' && (
                     <circle cx={pos.x + 7} cy={pos.y} r="5.2" fill="#F59E0B" />
                   )}
@@ -651,12 +728,20 @@ export const LiveTrackDiagram: React.FC<LiveTrackDiagramProps> = ({
                     x={pos.x}
                     y={pos.y + 22}
                     textAnchor="middle"
-                    fill={sig.faulted ? '#FB923C' : awaitingClear ? '#FCD34D' : '#E2E8F0'}
+                    fill={
+                      sig.faulted
+                        ? '#FB923C'
+                        : sig.aspect === 'GREEN'
+                        ? '#6EE7B7'
+                        : sig.aspect === 'RED'
+                        ? '#FCA5A5'
+                        : '#FCD34D'
+                    }
                     fontSize="8.8"
                     fontWeight="bold"
                     fontFamily="JetBrains Mono, monospace"
                   >
-                    {sig.id} · {shortText}
+                    {sigLabel}
                   </text>
                 </g>
               );
@@ -744,8 +829,10 @@ export const LiveTrackDiagram: React.FC<LiveTrackDiagramProps> = ({
                     {isDown ? '→' : '←'}{' '}
                     {tr.speedKmh < 2
                       ? tr.status === 'SIGNAL_WAIT'
-                        ? 'WAIT SIG'
-                        : 'HALTED'
+                        ? operatingMode === 'BEGINNER'
+                          ? 'NEEDS SIGNAL'
+                          : 'WAIT SIG'
+                        : 'STOPPED'
                       : `${Math.round(tr.speedKmh)} km/h`}
                   </text>
                 </g>
@@ -754,10 +841,11 @@ export const LiveTrackDiagram: React.FC<LiveTrackDiagramProps> = ({
           </svg>
         </div>
 
-        {/* Top-Left Summary & Quick Fault Repair */}
+        {/* Top-Left Calm Summary & One-Click Repair Buttons */}
         <div className="pointer-events-none absolute top-3 left-3 flex flex-wrap items-center gap-2">
           <div className="bg-[#0B1220]/90 border border-slate-700/80 rounded-lg px-3 py-1.5 text-xs text-slate-200 font-mono">
-            Locked Routes: <strong className="text-amber-400">{lockedRoutesCount}</strong> · Yard Trains:{' '}
+            {operatingMode === 'BEGINNER' ? 'Active Paths:' : 'Locked Routes:'}{' '}
+            <strong className="text-amber-400">{lockedRoutesCount}</strong> · Trains Nearby:{' '}
             <strong className="text-emerald-400">{diagramTrains.length}</strong>
           </div>
           {selectedSignal?.faulted && (
@@ -767,16 +855,30 @@ export const LiveTrackDiagram: React.FC<LiveTrackDiagramProps> = ({
               className="pointer-events-auto px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-lg"
             >
               <Wrench className="w-3.5 h-3.5" />
-              <span>Repair {selectedSignal.id} Fault</span>
+              <span>{operatingMode === 'BEGINNER' ? 'Fix Signal' : `Repair ${selectedSignal.id}`}</span>
+            </button>
+          )}
+          {faultedPoint && (
+            <button
+              type="button"
+              onClick={() => onRepairPointFault(faultedPoint.id)}
+              className="pointer-events-auto px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-lg"
+            >
+              <Wrench className="w-3.5 h-3.5" />
+              <span>
+                {operatingMode === 'BEGINNER'
+                  ? 'Fix Track Switch'
+                  : `Repair Point ${faultedPoint.id}`}
+              </span>
             </button>
           )}
         </div>
 
-        {/* Beginner Glossary Tooltip Popover */}
+        {/* Friendly Guide Popover */}
         {showGlossary && (
           <div className="pointer-events-auto absolute top-3 right-3 w-80 bg-[#0D1525]/95 backdrop-blur-md border border-slate-700 rounded-xl p-3.5 shadow-2xl space-y-2 z-20 text-xs">
             <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
-              <span className="font-bold text-slate-100">Railway Terms & Interlocking Guide</span>
+              <span className="font-bold text-slate-100">Easy Station Master Guide</span>
               <button
                 type="button"
                 onClick={() => setShowGlossary(false)}
@@ -797,143 +899,201 @@ export const LiveTrackDiagram: React.FC<LiveTrackDiagramProps> = ({
         )}
       </div>
 
-      {/* Two-Stage Station Master Workflow Bar: Route Locking + Separate Signal Clearance */}
+      {/* Bottom Action Bar: Ultra-Simple One-Click in Beginner Mode, 2-Stage in Advanced Mode */}
       <div className="px-4 py-2.5 bg-[#0E1523] border-t border-slate-800 space-y-2">
-        {/* Guided 4-Phase Workflow Indicator */}
-        {operatingMode === 'BEGINNER' && (
-          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400 border-b border-slate-800/80 pb-2">
-            <span className="font-semibold text-slate-300">Dispatch Sequence:</span>
-            <span className={workflowStep >= 1 ? 'text-emerald-400 font-semibold' : ''}>
-              1. Select Train
-            </span>
-            <span>→</span>
-            <span className={workflowStep >= 3 ? 'text-amber-300 font-semibold' : ''}>
-              2. Lock Route & Points
-            </span>
-            <span>→</span>
-            <span className={workflowStep >= 4 ? 'text-sky-300 font-semibold' : ''}>
-              3. Select Signal & Request Signal Clearance
-            </span>
-            <span>→</span>
-            <span className={workflowStep >= 5 ? 'text-emerald-400 font-semibold' : ''}>
-              4. Train Proceeds
-            </span>
+        {operatingMode === 'BEGINNER' ? (
+          /* RELAXING ONE-CLICK BEGINNER BAR */
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {selectedTrain ? (
+              <>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-mono font-bold text-amber-400">
+                    {selectedTrain.trainNumber}
+                  </span>
+                  <span className="text-slate-100 font-semibold">{selectedTrain.name}</span>
+                  <span className="text-slate-400">
+                    · To {selectedTrain.destinationName} ·{' '}
+                    {(platformAllocations[selectedTrain.id] || selectedTrain.assignedPlatform).replace(
+                      'PF-',
+                      'Platform '
+                    )}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {compatibleRoutesForSelected.map((rt) => {
+                    const sig = interlocking.signals.find((s) => s.id === rt.signalId);
+                    const isCleared = sig?.activeRouteId === rt.id && sig.aspect !== 'RED';
+                    const isPrimary = primaryRouteForSelected?.id === rt.id;
+                    const pfReadable = rt.platform
+                      ? rt.platform.replace('PF-', 'Platform ')
+                      : (platformAllocations[selectedTrain.id] || selectedTrain.assignedPlatform).replace(
+                          'PF-',
+                          'Platform '
+                        );
+
+                    return (
+                      <React.Fragment key={rt.id}>
+                        <button
+                          type="button"
+                          onClick={() => onOneClickSignal(selectedTrain, rt.id, rt.platform)}
+                          className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                            isCleared
+                              ? 'bg-emerald-700 hover:bg-emerald-600 text-white'
+                              : isPrimary
+                              ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                              : 'bg-[#152035] border border-slate-700 hover:border-emerald-500 text-slate-100'
+                          }`}
+                        >
+                          <ShieldCheck className="w-4 h-4 shrink-0" />
+                          <span>
+                            {isSelectedAtPlatform
+                              ? isCleared
+                                ? `Departure Signal Green (${pfReadable})`
+                                : `Send Train (${pfReadable})`
+                              : isCleared
+                              ? `Entry Signal Given (${pfReadable})`
+                              : `Give Entry Signal (${pfReadable})`}
+                          </span>
+                        </button>
+
+                        {isCleared && (
+                          <button
+                            type="button"
+                            onClick={() => onCancelRoute(rt.id)}
+                            className="px-2.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                          >
+                            Stop / Red
+                          </button>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+
+                  <button
+                    type="button"
+                    onClick={() => onContactDriver(selectedTrain)}
+                    className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    <PhoneCall className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Contact Train Driver</span>
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="text-xs text-slate-400 flex items-center gap-2">
+                <Maximize2 className="w-3.5 h-3.5 text-amber-400" />
+                <span>Click any train on the map to Give Entry Signal or Send Train.</span>
+              </div>
+            )}
+          </div>
+        ) : (
+          /* ADVANCED MODE TWO-STAGE INTERLOCKING WORKFLOW BAR */
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            {selectedTrain ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="text-xs mr-1">
+                  <span className="text-slate-400">Train </span>
+                  <strong className="text-amber-400 font-mono">{selectedTrain.trainNumber}</strong>{' '}
+                  <span className="text-slate-100 font-semibold">{selectedTrain.name}</span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {compatibleRoutesForSelected.map((rt) => {
+                    const sig = interlocking.signals.find((s) => s.id === rt.signalId);
+                    const isLocked = sig?.lockedRouteId === rt.id;
+                    const isCleared = sig?.activeRouteId === rt.id;
+                    const faulted = Boolean(sig?.faulted);
+                    const pfName = rt.platform || rt.signalId;
+
+                    return (
+                      <React.Fragment key={rt.id}>
+                        <button
+                          type="button"
+                          onClick={() => onRequestRouteLock(selectedTrain, rt.id, rt.platform)}
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                            isCleared
+                              ? 'bg-emerald-700 hover:bg-emerald-600 text-white'
+                              : isLocked
+                              ? 'bg-amber-500/25 border border-amber-500 text-amber-200 hover:bg-amber-500/35'
+                              : 'bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold'
+                          }`}
+                        >
+                          <GitBranch className="w-3.5 h-3.5" />
+                          <span>
+                            {isLocked || isCleared
+                              ? `Cancel Route (${pfName})`
+                              : rt.platform
+                              ? `Lock Route → ${pfName}`
+                              : `Lock Departure (${pfName})`}
+                          </span>
+                        </button>
+
+                        {isLocked && !isCleared && sig && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectSignal(sig.id);
+                              onRequestSignalClearance(sig.id);
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            <span>Clear {sig.name}</span>
+                          </button>
+                        )}
+
+                        {isCleared && sig && (
+                          <button
+                            type="button"
+                            onClick={() => onSetSignalDanger(sig.id)}
+                            className="px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold"
+                          >
+                            Set {sig.id} to Danger
+                          </button>
+                        )}
+
+                        {faulted && !isCleared && sig?.type === 'HOME' && (
+                          <button
+                            type="button"
+                            onClick={() => onAuthorizeCallingOn(rt.id)}
+                            className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold"
+                          >
+                            Calling-On ({pfName})
+                          </button>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="text-xs text-slate-400 flex items-center gap-2">
+                <Maximize2 className="w-3.5 h-3.5 text-amber-400" />
+                <span>
+                  Select any AI train to lock its route, then select its signal on the diagram to Request Signal Clearance.
+                </span>
+              </div>
+            )}
+
+            {lockedAwaitingSignals.length > 0 && (
+              <div className="flex items-center gap-1.5">
+                {lockedAwaitingSignals.slice(0, 2).map((sig) => (
+                  <button
+                    key={sig.id}
+                    type="button"
+                    onClick={() => onSelectSignal(sig.id)}
+                    className="px-2.5 py-1 rounded-lg bg-sky-600/20 border border-sky-500/60 hover:bg-sky-600/35 text-sky-200 text-[11px] font-semibold"
+                  >
+                    Inspect {sig.id} (Route Locked)
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          {selectedTrain ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="text-xs mr-1">
-                <span className="text-slate-400">Train </span>
-                <strong className="text-amber-400 font-mono">{selectedTrain.trainNumber}</strong>{' '}
-                <span className="text-slate-100 font-semibold">{selectedTrain.name}</span>
-              </div>
-
-              {/* Stage 1: Lock Route Buttons */}
-              <div className="flex flex-wrap items-center gap-1.5">
-                {compatibleRoutesForSelected.map((rt) => {
-                  const sig = interlocking.signals.find((s) => s.id === rt.signalId);
-                  const isLocked = sig?.lockedRouteId === rt.id;
-                  const isCleared = sig?.activeRouteId === rt.id;
-                  const faulted = Boolean(sig?.faulted);
-                  const pfName = rt.platform
-                    ? operatingMode === 'BEGINNER'
-                      ? rt.platform.replace('PF-', 'Platform ')
-                      : rt.platform
-                    : rt.signalId;
-
-                  return (
-                    <React.Fragment key={rt.id}>
-                      <button
-                        type="button"
-                        onClick={() => onRequestRouteLock(selectedTrain, rt.id, rt.platform)}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors ${
-                          isCleared
-                            ? 'bg-emerald-700 hover:bg-emerald-600 text-white'
-                            : isLocked
-                            ? 'bg-amber-500/25 border border-amber-500 text-amber-200 hover:bg-amber-500/35'
-                            : 'bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold'
-                        }`}
-                      >
-                        <GitBranch className="w-3.5 h-3.5" />
-                        <span>
-                          {isLocked || isCleared
-                            ? `Cancel Route (${pfName})`
-                            : rt.platform
-                            ? `Lock Route → ${pfName}`
-                            : `Lock Departure (${pfName})`}
-                        </span>
-                      </button>
-
-                      {/* Stage 2: Explicit Signal Clearance / Danger Button */}
-                      {isLocked && !isCleared && sig && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onSelectSignal(sig.id);
-                            onRequestSignalClearance(sig.id);
-                          }}
-                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5"
-                        >
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                          <span>
-                            Clear {operatingMode === 'BEGINNER' ? `Signal ${sig.id}` : sig.name}
-                          </span>
-                        </button>
-                      )}
-
-                      {isCleared && sig && (
-                        <button
-                          type="button"
-                          onClick={() => onSetSignalDanger(sig.id)}
-                          className="px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold"
-                        >
-                          Set {sig.id} to Danger
-                        </button>
-                      )}
-
-                      {faulted && !isCleared && sig?.type === 'HOME' && (
-                        <button
-                          type="button"
-                          onClick={() => onAuthorizeCallingOn(rt.id)}
-                          className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold"
-                        >
-                          Calling-On ({pfName})
-                        </button>
-                      )}
-                    </React.Fragment>
-                  );
-                })}
-              </div>
-            </div>
-          ) : (
-            <div className="text-xs text-slate-400 flex items-center gap-2">
-              <Maximize2 className="w-3.5 h-3.5 text-amber-400" />
-              <span>
-                Select any AI train to lock its route, then select its signal on the diagram to Request Signal Clearance.
-              </span>
-            </div>
-          )}
-
-          {/* Quick-Clear Notice if another signal has a locked route awaiting clearance */}
-          {lockedAwaitingSignals.length > 0 && (
-            <div className="flex items-center gap-1.5">
-              {lockedAwaitingSignals.slice(0, 2).map((sig) => (
-                <button
-                  key={sig.id}
-                  type="button"
-                  onClick={() => onSelectSignal(sig.id)}
-                  className="px-2.5 py-1 rounded-lg bg-sky-600/20 border border-sky-500/60 hover:bg-sky-600/35 text-sky-200 text-[11px] font-semibold"
-                >
-                  Inspect {sig.id} (Route Locked · Ready to Clear)
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Interlocking Validation / Rejection Feedback */}
+        {/* Friendly Feedback Banner */}
         {routeFeedback && (
           <div
             className={`px-3 py-2 rounded-lg border text-xs ${

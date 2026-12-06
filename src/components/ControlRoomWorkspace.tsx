@@ -33,6 +33,7 @@ import { KZJ_ROUTES, STATION_TIERS } from '../data/indianRailwaysData';
 import {
   computeDispatchAdvice,
   formatRailwayClock,
+  getFriendlyCircuitName,
   resolveActiveTrainIdentity,
 } from '../engine/worldTrafficEngine';
 import { StationMasterOfficeScene } from '../three/StationMasterOfficeScene';
@@ -66,7 +67,11 @@ import {
   WalkieTalkieView,
 } from './ControlRoomViews';
 import { LiveTrackDiagram } from './LiveTrackDiagram';
-import { SignalControlPanel } from './SignalControlPanel';
+import {
+  formatAspectLabel,
+  getFriendlySignalName,
+  SignalControlPanel,
+} from './SignalControlPanel';
 import { WalkieTalkieRadio } from './WalkieTalkieRadio';
 
 interface ActionFeedbackResult {
@@ -74,6 +79,8 @@ interface ActionFeedbackResult {
   signalId?: string;
   clearedAspect?: SignalAspect;
   verificationSteps?: string[];
+  faultedPointId?: string;
+  faultedSignalId?: string;
 }
 
 interface ControlRoomWorkspaceProps {
@@ -100,6 +107,7 @@ interface ControlRoomWorkspaceProps {
   onAllocatePlatform: (trainId: string, platformId: string) => void;
   onSelectTier: (tier: StationTier) => void;
   onStartScenario: (scn: ScenarioDef) => void;
+  onOneClickSignal: (routeId: string) => ActionFeedbackResult | void;
   onLockRoute: (routeId: string) => ActionFeedbackResult | void;
   onClearSignal: (signalId: string) => ActionFeedbackResult | void;
   onSetSignalDanger: (signalId: string) => ActionFeedbackResult | void;
@@ -127,17 +135,22 @@ interface ControlRoomWorkspaceProps {
   onPlayAnnouncement: (trainNumber: string, trainName: string, platform: string) => void;
 }
 
-const NAV_ITEMS: Array<{ id: ControlRoomSection; label: string; icon: typeof Compass }> = [
-  { id: 'LIVE_OPERATIONS', label: 'Live Operations', icon: LayoutDashboard },
-  { id: 'LIVE_DIAGRAM', label: 'Track Diagram', icon: Compass },
-  { id: 'SIGNAL_CONTROL', label: 'Signal Control', icon: ShieldCheck },
-  { id: 'POINT_CONTROL', label: 'Point Control', icon: GitBranch },
-  { id: 'TRAIN_MANAGEMENT', label: 'Train Management', icon: TrainFront },
-  { id: 'PLATFORM_MANAGEMENT', label: 'Platform Management', icon: Layers },
-  { id: 'TIMETABLE', label: 'Timetable', icon: Clock },
-  { id: 'WALKIE_TALKIE', label: 'Walkie-Talkie', icon: Radio },
-  { id: 'INCIDENTS', label: 'Incidents', icon: ShieldAlert },
-  { id: 'REPORTS', label: 'Reports', icon: BarChart3 },
+const NAV_ITEMS: Array<{
+  id: ControlRoomSection;
+  label: string;
+  beginnerLabel: string;
+  icon: typeof Compass;
+}> = [
+  { id: 'LIVE_OPERATIONS', label: 'Live Operations', beginnerLabel: 'Live Operations', icon: LayoutDashboard },
+  { id: 'LIVE_DIAGRAM', label: 'Track Diagram', beginnerLabel: 'Track Map', icon: Compass },
+  { id: 'SIGNAL_CONTROL', label: 'Signal Control', beginnerLabel: 'Signal Control', icon: ShieldCheck },
+  { id: 'POINT_CONTROL', label: 'Point Control', beginnerLabel: 'Track Direction', icon: GitBranch },
+  { id: 'TRAIN_MANAGEMENT', label: 'Train Management', beginnerLabel: 'Trains', icon: TrainFront },
+  { id: 'PLATFORM_MANAGEMENT', label: 'Platform Management', beginnerLabel: 'Platforms', icon: Layers },
+  { id: 'TIMETABLE', label: 'Timetable', beginnerLabel: 'Timetable', icon: Clock },
+  { id: 'WALKIE_TALKIE', label: 'Walkie-Talkie', beginnerLabel: 'Walkie-Talkie', icon: Radio },
+  { id: 'INCIDENTS', label: 'Incidents', beginnerLabel: 'Incidents & Drills', icon: ShieldAlert },
+  { id: 'REPORTS', label: 'Reports', beginnerLabel: 'Reports', icon: BarChart3 },
 ];
 
 type ActivityTab = 'ALL' | 'INCOMING_CALLS' | 'ARRIVAL' | 'DEPARTURE' | 'SIGNAL' | 'WARNING';
@@ -166,6 +179,7 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
   onAllocatePlatform,
   onSelectTier,
   onStartScenario,
+  onOneClickSignal,
   onLockRoute,
   onClearSignal,
   onSetSignalDanger,
@@ -186,6 +200,7 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
   onSendRadio,
   onPlayAnnouncement,
 }) => {
+  const isBeginner = operatingMode === 'BEGINNER';
   const [section, setSection] = useState<ControlRoomSection>('LIVE_DIAGRAM');
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightCollapsed, setRightCollapsed] = useState(false);
@@ -193,6 +208,7 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
   const [rightTab, setRightTab] = useState<'TRAIN_INFO' | 'SIGNAL_CONTROL'>('TRAIN_INFO');
   const [show3dPreview, setShow3dPreview] = useState(false);
   const [showWalkieDrawer, setShowWalkieDrawer] = useState(false);
+  const [showAdvancedTrainInfo, setShowAdvancedTrainInfo] = useState(false);
   const [cameraView, setCameraView] = useState<StationCameraView>('WINDOW');
 
   const [selectedPlatformId, setSelectedPlatformId] = useState<string | null>(null);
@@ -230,8 +246,8 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
   );
 
   const adviceList = useMemo(
-    () => computeDispatchAdvice(interlocking, approachingTrains, selectedTier.km),
-    [interlocking, approachingTrains, selectedTier.km]
+    () => computeDispatchAdvice(interlocking, approachingTrains, selectedTier.km, operatingMode),
+    [interlocking, approachingTrains, selectedTier.km, operatingMode]
   );
 
   const faultedSigCount = interlocking.signals.filter((s) => s.faulted).length;
@@ -255,8 +271,12 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
       .forEach((p) =>
         items.push({
           id: `n-pt-${p.id}`,
-          title: `Point Detection Failure: ${p.name}`,
-          detail: p.faultReason || 'Routes using this point cannot lock until S&T repairs it.',
+          title: isBeginner
+            ? `Track Switch Needs Fix: ${p.beginnerLabel || p.name}`
+            : `Point Detection Failure: ${p.name}`,
+          detail: isBeginner
+            ? 'Click Fix Track Switch so trains can cross safely.'
+            : p.faultReason || 'Routes using this point cannot lock until S&T repairs it.',
           urgent: true,
         })
       );
@@ -265,8 +285,12 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
       .forEach((s) =>
         items.push({
           id: `n-sig-${s.id}`,
-          title: `Signal Fault: ${s.name}`,
-          detail: s.faultReason || 'Requires S&T repair or Calling-On.',
+          title: isBeginner
+            ? `Signal Needs Fix: ${getFriendlySignalName(s, operatingMode)}`
+            : `Signal Fault: ${s.name}`,
+          detail: isBeginner
+            ? 'Click Fix Signal to repair the lamp.'
+            : s.faultReason || 'Requires S&T repair or Calling-On.',
           urgent: true,
         })
       );
@@ -275,7 +299,9 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
       .forEach((c) =>
         items.push({
           id: `n-blk-${c.id}`,
-          title: `Track Blocked: ${c.label}`,
+          title: isBeginner
+            ? `Track Closed: ${getFriendlyCircuitName(c.id, c.label)}`
+            : `Track Blocked: ${c.label}`,
           detail: c.blockReason || 'Maintenance block active.',
           urgent: true,
         })
@@ -285,15 +311,21 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
       .forEach((t) =>
         items.push({
           id: `n-wait-${t.id}`,
-          title: `${t.trainNumber} Waiting at Signal`,
-          detail: `${t.name} (${t.direction}) awaiting clearance for ${
-            platformAllocations[t.id] || t.assignedPlatform
-          }.`,
+          title: isBeginner
+            ? `${t.trainNumber} Ready for Entry Signal`
+            : `${t.trainNumber} Waiting at Signal`,
+          detail: isBeginner
+            ? `${t.name} is ready to enter ${(platformAllocations[t.id] || t.assignedPlatform).replace('PF-', 'Platform ')}.`
+            : `${t.name} (${t.direction}) awaiting clearance for ${
+                platformAllocations[t.id] || t.assignedPlatform
+              }.`,
           urgent: false,
         })
       );
     return items;
   }, [
+    isBeginner,
+    operatingMode,
     interlocking.points,
     interlocking.signals,
     interlocking.circuits,
@@ -302,7 +334,55 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
     platformAllocations,
   ]);
 
-  // Two-stage interlocking actions with immediate validation feedback
+  // 1-Click signal authorization for Beginner Mode (runs full automatic safety checks underneath)
+  const handleOneClickAuthorize = (routeId: string) => {
+    const rt = KZJ_ROUTES.find((r) => r.id === routeId);
+    const sig = rt ? interlocking.signals.find((s) => s.id === rt.signalId) : null;
+    const res = onOneClickSignal(routeId);
+    const targetSigId = res?.signalId || rt?.signalId || selectedSignalId;
+    setSelectedSignalId(targetSigId);
+
+    if (res && res.error) {
+      setRouteFeedback({ type: 'ERROR', text: res.error });
+      return;
+    }
+
+    const friendlySig = sig ? getFriendlySignalName(sig, operatingMode) : targetSigId;
+    const aspectName = res?.clearedAspect
+      ? formatAspectLabel(res.clearedAspect, operatingMode)
+      : 'GREEN';
+    const routeLabel = isBeginner ? rt?.beginnerLabel || rt?.label : rt?.label || routeId;
+
+    setRouteFeedback({
+      type: 'SUCCESS',
+      text: isBeginner
+        ? `${friendlySig} is now ${aspectName} for ${routeLabel}. Train path checked and ready.`
+        : `Signal ${targetSigId} cleared to ${aspectName} (${routeLabel}).`,
+      steps: res?.verificationSteps,
+    });
+  };
+
+  const handleDiagramOneClickSignal = (
+    train: WorldTrainState,
+    routeId: string,
+    platformId?: string
+  ) => {
+    if (platformId) {
+      onAllocatePlatform(train.id, platformId);
+    }
+    handleOneClickAuthorize(routeId);
+  };
+
+  const handleContactDriver = (train: WorldTrainState) => {
+    onSelectTrain(train.id);
+    if (section === 'LIVE_DIAGRAM') {
+      setShowWalkieDrawer(true);
+    } else {
+      setSection('WALKIE_TALKIE');
+    }
+  };
+
+  // Two-stage interlocking actions (Advanced Mode) with immediate validation feedback
   const handleLockRouteAction = (routeId: string) => {
     const rt = KZJ_ROUTES.find((r) => r.id === routeId);
     const sig = rt ? interlocking.signals.find((s) => s.id === rt.signalId) : null;
@@ -311,7 +391,9 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
       onCancelRoute(routeId);
       setRouteFeedback({
         type: 'INFO',
-        text: `Route ${routeId} cancelled. Signal ${sig.id} returned to RED and points unlocked.`,
+        text: isBeginner
+          ? `Train path cancelled. Signal returned to RED (Stop).`
+          : `Route ${routeId} cancelled. Signal ${sig.id} returned to RED and points unlocked.`,
       });
       return;
     }
@@ -365,9 +447,13 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
     if (res && res.error) {
       setRouteFeedback({ type: 'ERROR', text: res.error });
     } else {
+      const sig = interlocking.signals.find((s) => s.id === signalId);
+      const label = sig ? getFriendlySignalName(sig, operatingMode) : signalId;
       setRouteFeedback({
         type: 'INFO',
-        text: `Signal ${signalId} manually returned to RED (Danger).`,
+        text: isBeginner
+          ? `${label} set back to RED (Stop).`
+          : `Signal ${signalId} manually returned to RED (Danger).`,
       });
     }
   };
@@ -379,7 +465,9 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
     } else {
       setRouteFeedback({
         type: 'INFO',
-        text: `Route ${routeId} cancelled and track circuits unlocked.`,
+        text: isBeginner
+          ? 'Train path cancelled and track released.'
+          : `Route ${routeId} cancelled and track circuits unlocked.`,
       });
     }
   };
@@ -391,7 +479,9 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
     } else {
       setRouteFeedback({
         type: 'INFO',
-        text: `Railway point ${pointId} switched and point detection proved.`,
+        text: isBeginner
+          ? 'Track direction switched safely.'
+          : `Railway point ${pointId} switched and point detection proved.`,
       });
     }
   };
@@ -403,7 +493,9 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
     } else {
       setRouteFeedback({
         type: 'SUCCESS',
-        text: 'Calling-On Subsidiary Signal authorized (15 km/h restricted entry).',
+        text: isBeginner
+          ? 'Slow 15 km/h entry signal enabled so the train can enter carefully.'
+          : 'Calling-On Subsidiary Signal authorized (15 km/h restricted entry).',
       });
     }
   };
@@ -463,6 +555,7 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
       }
     },
     onAllocatePlatform,
+    onOneClickAuthorize: handleOneClickAuthorize,
     onLockRoute: handleLockRouteAction,
     onClearSignal: handleClearSignalAction,
     onSetSignalDanger: handleSetSignalDangerAction,
@@ -472,7 +565,9 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
       onRepairPointFault(ptId);
       setRouteFeedback({
         type: 'SUCCESS',
-        text: `S&T Maintenance restored point detection on ${ptId}. Routes unlocked for interlocking.`,
+        text: isBeginner
+          ? 'Track switch fixed and ready for trains.'
+          : `S&T Maintenance restored point detection on ${ptId}. Routes unlocked for interlocking.`,
       });
     },
     onAuthorizeCallingOn: handleDiagramCallingOn,
@@ -480,7 +575,9 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
       onRepairSignalFault(sigId);
       setRouteFeedback({
         type: 'SUCCESS',
-        text: `S&T Maintenance cleared relay/lamp fault on ${sigId}.`,
+        text: isBeginner
+          ? 'Signal lamp fixed and working normally.'
+          : `S&T Maintenance cleared relay/lamp fault on ${sigId}.`,
       });
     },
     onToggleCircuitBlock: (cid: string) => {
@@ -747,12 +844,13 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               const active = section === item.id;
+              const displayLabel = isBeginner ? item.beginnerLabel : item.label;
               return (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => setSection(item.id)}
-                  title={item.label}
+                  title={displayLabel}
                   className={`w-full px-2.5 py-2 rounded-lg text-xs font-medium flex items-center gap-2.5 transition-colors whitespace-nowrap ${
                     active
                       ? 'bg-amber-500 text-slate-950 font-bold'
@@ -760,7 +858,7 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
-                  {!leftCollapsed && <span className="truncate">{item.label}</span>}
+                  {!leftCollapsed && <span className="truncate">{displayLabel}</span>}
                 </button>
               );
             })}
@@ -784,100 +882,224 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
         <main className="flex-1 min-w-0 flex flex-col p-3 gap-2.5 overflow-hidden bg-[#070B12]">
           {/* PERSISTENT STATION MASTER QUICK ACTIONS BAR */}
           <div className="shrink-0 flex items-center gap-1.5 overflow-x-auto pb-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                const arriving = approachingTrains.find(
-                  (t) => Math.abs(t.distanceKm - selectedTier.km) > 0.25
-                );
-                if (arriving) onSelectTrain(arriving.id);
-                setRightTab('TRAIN_INFO');
-                setSection('LIVE_DIAGRAM');
-              }}
-              className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-amber-500 text-slate-200 text-[11px] font-semibold whitespace-nowrap shrink-0"
-            >
-              Manage Arrivals
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const atPf = approachingTrains.find(
-                  (t) => Math.abs(t.distanceKm - selectedTier.km) <= 0.25
-                );
-                if (atPf) onSelectTrain(atPf.id);
-                setRightTab('TRAIN_INFO');
-                setSection('LIVE_DIAGRAM');
-              }}
-              className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-amber-500 text-slate-200 text-[11px] font-semibold whitespace-nowrap shrink-0"
-            >
-              Manage Departures
-            </button>
-            <button
-              type="button"
-              onClick={() => setSection('PLATFORM_MANAGEMENT')}
-              className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-amber-500 text-slate-200 text-[11px] font-semibold whitespace-nowrap shrink-0"
-            >
-              Assign Platform
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (selectedTrain) {
-                  const isAtPf =
-                    Math.abs(selectedTrain.distanceKm - selectedTier.km) <= 0.25;
-                  handleLockRouteAction(
-                    isAtPf ? selectedTrainDepartureRouteId : selectedTrainArrivalRouteId
-                  );
-                }
-                setSection('LIVE_DIAGRAM');
-              }}
-              className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-amber-500 text-amber-300 text-[11px] font-semibold whitespace-nowrap shrink-0"
-            >
-              Lock Route
-            </button>
-            <button
-              type="button"
-              onClick={() => setSection('SIGNAL_CONTROL')}
-              className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-emerald-500 text-emerald-300 text-[11px] font-semibold whitespace-nowrap shrink-0"
-            >
-              Control Signals
-            </button>
-            <button
-              type="button"
-              onClick={() => setSection('POINT_CONTROL')}
-              className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-amber-500 text-slate-200 text-[11px] font-semibold whitespace-nowrap shrink-0"
-            >
-              Control Points
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (section === 'LIVE_DIAGRAM') {
-                  setShowWalkieDrawer((v) => !v);
-                } else {
-                  setSection('WALKIE_TALKIE');
-                }
-              }}
-              className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold whitespace-nowrap shrink-0 flex items-center gap-1 ${
-                showWalkieDrawer && section === 'LIVE_DIAGRAM'
-                  ? 'bg-amber-500 border-amber-400 text-slate-950 font-bold'
-                  : 'bg-[#0E1523] border-slate-800 hover:border-amber-500 text-slate-200'
-              }`}
-            >
-              <Radio className="w-3.5 h-3.5" />
-              <span>
-                {showWalkieDrawer && section === 'LIVE_DIAGRAM'
-                  ? 'Hide Walkie-Talkie'
-                  : 'Open Walkie-Talkie'}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSection('TIMETABLE')}
-              className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-amber-500 text-slate-200 text-[11px] font-semibold whitespace-nowrap shrink-0"
-            >
-              View Timetable
-            </button>
+            {isBeginner ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const arriving =
+                      selectedTrain && Math.abs(selectedTrain.distanceKm - selectedTier.km) > 0.25
+                        ? selectedTrain
+                        : approachingTrains.find(
+                            (t) => Math.abs(t.distanceKm - selectedTier.km) > 0.25
+                          );
+                    if (arriving) {
+                      onSelectTrain(arriving.id);
+                      const pf = platformAllocations[arriving.id] || arriving.assignedPlatform;
+                      const rt =
+                        arriving.direction === 'DOWN'
+                          ? pf === 'PF-4'
+                            ? 'R_DN_HOME_PF4'
+                            : 'R_DN_HOME_PF3'
+                          : pf === 'PF-1'
+                          ? 'R_UP_HOME_PF1'
+                          : 'R_UP_HOME_PF2';
+                      handleOneClickAuthorize(rt);
+                    }
+                    setRightTab('TRAIN_INFO');
+                    setSection('LIVE_DIAGRAM');
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold whitespace-nowrap shrink-0"
+                >
+                  Give Entry Signal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const atPf =
+                      selectedTrain && Math.abs(selectedTrain.distanceKm - selectedTier.km) <= 0.25
+                        ? selectedTrain
+                        : approachingTrains.find(
+                            (t) => Math.abs(t.distanceKm - selectedTier.km) <= 0.25
+                          );
+                    if (atPf) {
+                      onSelectTrain(atPf.id);
+                      const pf = platformAllocations[atPf.id] || atPf.assignedPlatform;
+                      const rt =
+                        pf === 'PF-1'
+                          ? 'R_UP_START_PF1'
+                          : pf === 'PF-2'
+                          ? 'R_UP_START_PF2'
+                          : pf === 'PF-4'
+                          ? 'R_DN_START_PF4'
+                          : 'R_DN_START_PF3';
+                      handleOneClickAuthorize(rt);
+                    } else {
+                      setRouteFeedback({
+                        type: 'INFO',
+                        text: 'No train is currently stopped at a platform ready to depart.',
+                      });
+                    }
+                    setRightTab('TRAIN_INFO');
+                    setSection('LIVE_DIAGRAM');
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold whitespace-nowrap shrink-0"
+                >
+                  Send Train
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSection('PLATFORM_MANAGEMENT')}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-amber-500 text-slate-200 text-[11px] font-semibold whitespace-nowrap shrink-0"
+                >
+                  Assign Platform
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRightTab('TRAIN_INFO');
+                    setRightCollapsed(false);
+                    setSection('LIVE_DIAGRAM');
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-amber-500 text-slate-200 text-[11px] font-semibold whitespace-nowrap shrink-0"
+                >
+                  View Train
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSection('POINT_CONTROL')}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-amber-500 text-slate-200 text-[11px] font-semibold whitespace-nowrap shrink-0"
+                >
+                  Change Track
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (section === 'LIVE_DIAGRAM') {
+                      setShowWalkieDrawer((v) => !v);
+                    } else {
+                      setSection('WALKIE_TALKIE');
+                    }
+                  }}
+                  className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold whitespace-nowrap shrink-0 flex items-center gap-1 ${
+                    showWalkieDrawer && section === 'LIVE_DIAGRAM'
+                      ? 'bg-amber-500 border-amber-400 text-slate-950 font-bold'
+                      : 'bg-[#0E1523] border-slate-800 hover:border-amber-500 text-slate-200'
+                  }`}
+                >
+                  <Radio className="w-3.5 h-3.5" />
+                  <span>
+                    {showWalkieDrawer && section === 'LIVE_DIAGRAM'
+                      ? 'Hide Radio'
+                      : 'Contact Train Driver'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSection('TIMETABLE')}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-amber-500 text-slate-200 text-[11px] font-semibold whitespace-nowrap shrink-0"
+                >
+                  View Timetable
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const arriving = approachingTrains.find(
+                      (t) => Math.abs(t.distanceKm - selectedTier.km) > 0.25
+                    );
+                    if (arriving) onSelectTrain(arriving.id);
+                    setRightTab('TRAIN_INFO');
+                    setSection('LIVE_DIAGRAM');
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-amber-500 text-slate-200 text-[11px] font-semibold whitespace-nowrap shrink-0"
+                >
+                  Manage Arrivals
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const atPf = approachingTrains.find(
+                      (t) => Math.abs(t.distanceKm - selectedTier.km) <= 0.25
+                    );
+                    if (atPf) onSelectTrain(atPf.id);
+                    setRightTab('TRAIN_INFO');
+                    setSection('LIVE_DIAGRAM');
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-amber-500 text-slate-200 text-[11px] font-semibold whitespace-nowrap shrink-0"
+                >
+                  Manage Departures
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSection('PLATFORM_MANAGEMENT')}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-amber-500 text-slate-200 text-[11px] font-semibold whitespace-nowrap shrink-0"
+                >
+                  Assign Platform
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedTrain) {
+                      const isAtPf =
+                        Math.abs(selectedTrain.distanceKm - selectedTier.km) <= 0.25;
+                      handleLockRouteAction(
+                        isAtPf ? selectedTrainDepartureRouteId : selectedTrainArrivalRouteId
+                      );
+                    }
+                    setSection('LIVE_DIAGRAM');
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-amber-500 text-amber-300 text-[11px] font-semibold whitespace-nowrap shrink-0"
+                >
+                  Lock Route
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSection('SIGNAL_CONTROL')}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-emerald-500 text-emerald-300 text-[11px] font-semibold whitespace-nowrap shrink-0"
+                >
+                  Control Signals
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSection('POINT_CONTROL')}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-amber-500 text-slate-200 text-[11px] font-semibold whitespace-nowrap shrink-0"
+                >
+                  Control Points
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (section === 'LIVE_DIAGRAM') {
+                      setShowWalkieDrawer((v) => !v);
+                    } else {
+                      setSection('WALKIE_TALKIE');
+                    }
+                  }}
+                  className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold whitespace-nowrap shrink-0 flex items-center gap-1 ${
+                    showWalkieDrawer && section === 'LIVE_DIAGRAM'
+                      ? 'bg-amber-500 border-amber-400 text-slate-950 font-bold'
+                      : 'bg-[#0E1523] border-slate-800 hover:border-amber-500 text-slate-200'
+                  }`}
+                >
+                  <Radio className="w-3.5 h-3.5" />
+                  <span>
+                    {showWalkieDrawer && section === 'LIVE_DIAGRAM'
+                      ? 'Hide Walkie-Talkie'
+                      : 'Open Walkie-Talkie'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSection('TIMETABLE')}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-amber-500 text-slate-200 text-[11px] font-semibold whitespace-nowrap shrink-0"
+                >
+                  View Timetable
+                </button>
+              </>
+            )}
           </div>
 
           {activeScenario && (
@@ -923,11 +1145,15 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
                       setRightCollapsed(false);
                     }}
                     onTogglePoint={handleDiagramPointToggle}
+                    onOneClickSignal={handleDiagramOneClickSignal}
+                    onCancelRoute={handleCancelRouteAction}
                     onRequestRouteLock={handleDiagramRouteLock}
                     onRequestSignalClearance={handleClearSignalAction}
                     onSetSignalDanger={handleSetSignalDangerAction}
                     onAuthorizeCallingOn={handleDiagramCallingOn}
                     onRepairSignalFault={sharedViewProps.onRepairSignalFault}
+                    onRepairPointFault={sharedViewProps.onRepairPointFault}
+                    onContactDriver={handleContactDriver}
                   />
                 </div>
 
@@ -1062,13 +1288,13 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={() => setRightTab('SIGNAL_CONTROL')}
-                  className={`py-1 rounded font-semibold transition-colors ${
+                  className={`py-1 rounded font-semibold transition-colors whitespace-nowrap ${
                     rightTab === 'SIGNAL_CONTROL'
                       ? 'bg-emerald-600 text-white'
                       : 'text-slate-300 hover:text-white'
                   }`}
                 >
-                  Signal ({selectedSignalId})
+                  {isBeginner ? 'Signal' : `Signal (${selectedSignalId})`}
                 </button>
               </div>
             )}
@@ -1078,24 +1304,43 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
             <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
               {rightTab === 'SIGNAL_CONTROL' ? (
                 <>
-                  {/* Quick Signal Selector Pills inside Right Panel */}
-                  <div className="grid grid-cols-4 gap-1">
+                  {/* Quick Signal Selector Buttons inside Right Panel */}
+                  <div className={isBeginner ? 'grid grid-cols-2 gap-1.5' : 'grid grid-cols-4 gap-1'}>
                     {interlocking.signals.map((sig) => {
                       const awaiting = Boolean(sig.lockedRouteId && sig.aspect === 'RED' && !sig.faulted);
+                      const isGreen = sig.aspect !== 'RED' && !sig.faulted;
+                      const shortFriendly =
+                        sig.id === 'S1'
+                          ? 'West Home'
+                          : sig.id === 'S2'
+                          ? 'East Home'
+                          : sig.id === 'S3'
+                          ? 'PF 3 Signal'
+                          : sig.id === 'S4'
+                          ? 'PF 4 Signal'
+                          : sig.id === 'S5'
+                          ? 'PF 2 Signal'
+                          : sig.id === 'S6'
+                          ? 'PF 1 Signal'
+                          : sig.id === 'SH1'
+                          ? 'West Yard'
+                          : 'East Yard';
                       return (
                         <button
                           key={sig.id}
                           type="button"
                           onClick={() => setSelectedSignalId(sig.id)}
-                          className={`py-1 px-1.5 rounded text-[11px] font-mono font-bold border transition-colors ${
+                          className={`py-1.5 px-2 rounded text-[11px] font-semibold border transition-colors whitespace-nowrap truncate ${
                             selectedSignalId === sig.id
-                              ? 'bg-amber-500 border-amber-400 text-slate-950'
+                              ? 'bg-amber-500 border-amber-400 text-slate-950 font-bold'
+                              : isGreen
+                              ? 'bg-emerald-950/60 border-emerald-600/70 text-emerald-200'
                               : awaiting
                               ? 'bg-amber-500/20 border-amber-500/60 text-amber-200'
                               : 'bg-[#0E1523] border-slate-800 text-slate-300 hover:border-slate-600'
                           }`}
                         >
-                          {sig.id}
+                          {isBeginner ? shortFriendly : sig.id}
                         </button>
                       );
                     })}
@@ -1107,6 +1352,7 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
                     operatingMode={operatingMode}
                     compact
                     lastValidationMessage={routeFeedback}
+                    onOneClickAuthorize={handleOneClickAuthorize}
                     onLockRoute={handleLockRouteAction}
                     onClearSignal={handleClearSignalAction}
                     onSetSignalDanger={handleSetSignalDangerAction}
@@ -1116,13 +1362,13 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
                   />
                 </>
               ) : (
-                /* Selected Train Complete Details + Smart Action Buttons */
-                <div className="bg-[#0E1523] border border-slate-800 rounded-xl p-3.5 space-y-2.5">
+                /* Selected Train Summary + 1-Click Action (Beginner) or Full Technical View (Advanced) */
+                <div className="bg-[#0E1523] border border-slate-800 rounded-xl p-3.5 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-mono font-bold text-amber-400">
-                      SELECTED TRAIN
+                      {isBeginner ? 'TRAIN SUMMARY' : 'SELECTED TRAIN'}
                     </span>
-                    {selectedTrain && (
+                    {selectedTrain && !isBeginner && (
                       <span className="font-mono text-[11px] text-slate-400">
                         P{selectedTrain.priority} · {selectedTrain.locoId}
                       </span>
@@ -1130,188 +1376,385 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
                   </div>
 
                   {selectedTrain && selectedIdentity.valid ? (
-                    <>
-                      <div>
-                        <div className="font-display text-lg font-bold text-slate-50 leading-tight">
-                          {selectedIdentity.trainNumber} – {selectedIdentity.trainName}
-                        </div>
-                        <div className="text-[11px] text-slate-400 mt-0.5">
-                          {selectedTrain.locoPilotName} ({selectedTrain.locoPilotShed})
-                        </div>
-                      </div>
+                    isBeginner ? (
+                      (() => {
+                        const assignedPf =
+                          platformAllocations[selectedTrain.id] || selectedTrain.assignedPlatform;
+                        const pfReadable = assignedPf.replace('PF-', 'Platform ');
+                        const isAtPf =
+                          Math.abs(selectedTrain.distanceKm - selectedTier.km) <= 0.25;
+                        const targetRouteId = isAtPf
+                          ? selectedTrainDepartureRouteId
+                          : selectedTrainArrivalRouteId;
+                        const targetSigId = isAtPf
+                          ? assignedPf === 'PF-1'
+                            ? 'S6'
+                            : assignedPf === 'PF-2'
+                            ? 'S5'
+                            : assignedPf === 'PF-4'
+                            ? 'S4'
+                            : 'S3'
+                          : selectedTrain.direction === 'DOWN'
+                          ? 'S1'
+                          : 'S2';
+                        const targetSig = interlocking.signals.find((s) => s.id === targetSigId);
+                        const aspect = targetSig?.aspect || selectedTrain.currentAspect || 'RED';
+                        const isClearedForThis =
+                          targetSig?.activeRouteId === targetRouteId &&
+                          targetSig.aspect !== 'RED' &&
+                          !targetSig.faulted;
+                        const pfCircuit = interlocking.circuits.find(
+                          (c) => c.id === assignedPf.replace('PF-', 'T_PF')
+                        );
+                        const pfBusyByOther =
+                          !isAtPf &&
+                          pfCircuit?.occupiedBy &&
+                          pfCircuit.occupiedBy !== selectedTrain.trainNumber;
 
-                      <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 pt-2 border-t border-slate-800 text-[11px]">
-                        <div>
-                          <span className="text-slate-400">Category:</span>{' '}
-                          <span className="text-slate-100 font-medium">
-                            {selectedTrain.category}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-slate-400">Direction:</span>{' '}
-                          <span className="text-slate-100 font-mono">
-                            {selectedTrain.direction}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-slate-400">Origin:</span>{' '}
-                          <span className="text-slate-100">{selectedTrain.originName}</span>
-                        </div>
-                        <div>
-                          <span className="text-slate-400">Destination:</span>{' '}
-                          <span className="text-slate-100">{selectedTrain.destinationName}</span>
-                        </div>
-                        <div>
-                          <span className="text-slate-400">Location:</span>{' '}
-                          <span className="text-slate-100 font-mono">
-                            {Math.abs(selectedTrain.distanceKm - selectedTier.km).toFixed(1)} km (
-                            {selectedTrain.currentCircuitId || 'Corridor'})
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-slate-400">Platform:</span>{' '}
-                          <span className="text-emerald-400 font-mono font-bold">
-                            {platformAllocations[selectedTrain.id] ||
-                              selectedTrain.assignedPlatform}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-slate-400">Arr / Dep:</span>{' '}
-                          <span className="text-sky-300 font-mono tabular-nums">
-                            {selectedTrain.scheduledArrival} / {selectedTrain.scheduledDeparture}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-slate-400">Delay:</span>{' '}
-                          <span
-                            className={`font-mono ${
-                              selectedTrain.delayMin > 0 ? 'text-amber-400' : 'text-emerald-400'
-                            }`}
-                          >
-                            {selectedTrain.delayMin > 0
-                              ? `+${selectedTrain.delayMin} min`
-                              : 'On Time'}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-slate-400">Signal:</span>{' '}
-                          <span className="text-slate-100 font-mono">
-                            {currentTrainSignal
-                              ? `${currentTrainSignal.id} (${currentTrainSignal.aspect})`
-                              : selectedTrain.currentAspect}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-slate-400">Route:</span>{' '}
-                          <span className="text-slate-100 font-mono">
-                            {currentTrainRoute ? currentTrainRoute.id : 'None Locked'}
-                          </span>
-                        </div>
-                        <div className="col-span-2">
-                          <span className="text-slate-400">Status:</span>{' '}
-                          <span className="text-amber-300 font-semibold">
-                            {selectedTrain.status.replace(/_/g, ' ')} ·{' '}
-                            {Math.round(selectedTrain.speedKmh)} km/h
-                          </span>
-                        </div>
-                      </div>
+                        const oneLineHelp = targetSig?.faulted
+                          ? 'Signal needs a quick repair before the train can go. Click Signal tab to fix it.'
+                          : isClearedForThis
+                          ? `Signal is already open for ${pfReadable}. The train is moving safely.`
+                          : isAtPf
+                          ? `Train is halted at ${pfReadable}. Click Send Train when ready for departure.`
+                          : pfBusyByOther
+                          ? `${pfReadable} is currently in use by Train ${pfCircuit?.occupiedBy}. Pick the other platform below or wait.`
+                          : `Track to ${pfReadable} is free. Click Give Entry Signal to let this train enter.`;
 
-                      {/* Quick Platform Allocation */}
-                      <div className="pt-2 border-t border-slate-800 space-y-1.5">
-                        <div className="text-[11px] font-semibold text-slate-300">
-                          Assign Compatible Platform
-                        </div>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          {(selectedTrain.direction === 'DOWN'
-                            ? ['PF-3', 'PF-4']
-                            : ['PF-2', 'PF-1']
-                          ).map((pfId) => {
-                            const assigned =
-                              (platformAllocations[selectedTrain.id] ||
-                                selectedTrain.assignedPlatform) === pfId;
-                            return (
+                        const dotTone =
+                          aspect === 'GREEN'
+                            ? 'bg-emerald-500'
+                            : aspect === 'RED'
+                            ? 'bg-red-500'
+                            : 'bg-amber-400';
+
+                        return (
+                          <>
+                            <div>
+                              <div className="font-display text-lg font-bold text-slate-50 leading-tight">
+                                {selectedIdentity.trainNumber} – {selectedIdentity.trainName}
+                              </div>
+                              <div className="text-[11px] text-slate-300 mt-1">
+                                To <strong className="text-slate-100">{selectedTrain.destinationName}</strong>{' '}
+                                · Requested <strong className="text-emerald-300">{pfReadable}</strong>
+                              </div>
+                            </div>
+
+                            {/* Current Signal Status + 1-line explanation */}
+                            <div className="bg-[#090D16] border border-slate-800 rounded-lg p-2.5 space-y-1.5">
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span className="text-slate-400">Current Signal Status</span>
+                                <span className="flex items-center gap-1.5 font-mono font-bold text-slate-100">
+                                  <span className={`w-2 h-2 rounded-full ${dotTone}`} />
+                                  <span>{formatAspectLabel(aspect, 'BEGINNER')}</span>
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-300 leading-snug">
+                                {oneLineHelp}
+                              </p>
+                            </div>
+
+                            {/* One Large Primary Action Button */}
+                            <button
+                              type="button"
+                              onClick={() => handleOneClickAuthorize(targetRouteId)}
+                              className={`w-full py-3 px-3 rounded-xl text-xs font-bold tracking-wide transition-colors whitespace-nowrap ${
+                                isClearedForThis
+                                  ? 'bg-emerald-700/60 border border-emerald-500 text-emerald-100'
+                                  : isAtPf
+                                  ? 'bg-sky-600 hover:bg-sky-500 text-white'
+                                  : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                              }`}
+                            >
+                              {isClearedForThis
+                                ? isAtPf
+                                  ? 'DEPARTURE SIGNAL GREEN'
+                                  : 'ENTRY SIGNAL GREEN'
+                                : isAtPf
+                                ? 'SEND TRAIN'
+                                : 'GIVE ENTRY SIGNAL'}
+                            </button>
+
+                            {isClearedForThis && targetSig && (
                               <button
-                                key={pfId}
                                 type="button"
-                                onClick={() => onAllocatePlatform(selectedTrain.id, pfId)}
-                                className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold border transition-colors ${
-                                  assigned
-                                    ? 'bg-emerald-600/25 border-emerald-500 text-emerald-200'
-                                    : 'bg-[#090D16] border-slate-700 hover:border-amber-500 text-slate-200'
-                                }`}
+                                onClick={() => handleSetSignalDangerAction(targetSig.id)}
+                                className="w-full py-1.5 px-3 rounded-lg bg-red-950/60 border border-red-700/80 hover:bg-red-900/70 text-red-100 text-[11px] font-semibold whitespace-nowrap"
                               >
-                                {pfId} {pfId === 'PF-4' || pfId === 'PF-1' ? '(Loop)' : '(Main)'}
+                                Set Signal Back to Red (Stop)
                               </button>
-                            );
-                          })}
-                        </div>
-                      </div>
+                            )}
 
-                      {/* Smart Train Actions (Route Lock, Clear Signal, Contact Crew) */}
-                      <div className="pt-2 border-t border-slate-800 grid grid-cols-2 gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => handleLockRouteAction(selectedTrainArrivalRouteId)}
-                          className="py-1.5 px-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold"
-                        >
-                          Lock Arrival Route
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleLockRouteAction(selectedTrainDepartureRouteId)}
-                          className="py-1.5 px-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold"
-                        >
-                          Lock Departure
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onSendRadio(
-                              'CH-2 Loco Pilot VHF',
-                              `SM ${selectedTier.stationCode} calling ${selectedTrain.trainNumber} (${selectedTrain.locoPilotName}): Confirm platform ${
-                                platformAllocations[selectedTrain.id] ||
-                                selectedTrain.assignedPlatform
-                              } and observe Home signal, over.`,
-                              'NORMAL',
-                              selectedTrain.trainNumber,
-                              'LOCO_PILOT'
-                            )
-                          }
-                          className="py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-[11px] font-semibold flex items-center justify-center gap-1"
-                        >
-                          <PhoneCall className="w-3 h-3 text-amber-400" />
-                          <span>Call Loco Pilot</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onSendRadio(
-                              'CH-3 Section Control',
-                              `SM ${selectedTier.stationCode} to Section Control: Updating priority path for ${selectedTrain.trainNumber} (${selectedTrain.name}), over.`,
-                              'NORMAL',
-                              selectedTrain.trainNumber,
-                              'CONTROL_ROOM'
-                            )
-                          }
-                          className="py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-[11px] font-semibold flex items-center justify-center gap-1"
-                        >
-                          <PhoneCall className="w-3 h-3 text-sky-400" />
-                          <span>Control Room</span>
-                        </button>
-                      </div>
-                    </>
+                            {/* Platform Choice + Contact Train Driver */}
+                            <div className="pt-2 border-t border-slate-800 space-y-2">
+                              <div className="text-[11px] font-semibold text-slate-300">
+                                Assign Platform
+                              </div>
+                              <div className="grid grid-cols-2 gap-1.5">
+                                {(selectedTrain.direction === 'DOWN'
+                                  ? ['PF-3', 'PF-4']
+                                  : ['PF-2', 'PF-1']
+                                ).map((pfId) => {
+                                  const assigned = assignedPf === pfId;
+                                  return (
+                                    <button
+                                      key={pfId}
+                                      type="button"
+                                      onClick={() => onAllocatePlatform(selectedTrain.id, pfId)}
+                                      className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap ${
+                                        assigned
+                                          ? 'bg-emerald-600/25 border-emerald-500 text-emerald-200'
+                                          : 'bg-[#090D16] border-slate-700 hover:border-amber-500 text-slate-200'
+                                      }`}
+                                    >
+                                      {pfId.replace('PF-', 'Platform ')}{' '}
+                                      {pfId === 'PF-4' || pfId === 'PF-1' ? '(Loop)' : '(Main)'}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => handleContactDriver(selectedTrain)}
+                                className="w-full py-2 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-[11px] font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                              >
+                                <PhoneCall className="w-3.5 h-3.5 text-amber-400" />
+                                <span>Contact Train Driver</span>
+                              </button>
+                            </div>
+
+                            {/* Collapsible Advanced Information */}
+                            <div className="pt-1 border-t border-slate-800/80">
+                              <button
+                                type="button"
+                                onClick={() => setShowAdvancedTrainInfo((v) => !v)}
+                                className="w-full py-1.5 flex items-center justify-between text-[11px] text-slate-400 hover:text-slate-200"
+                              >
+                                <span>Advanced Information</span>
+                                {showAdvancedTrainInfo ? (
+                                  <ChevronUp className="w-3.5 h-3.5" />
+                                ) : (
+                                  <ChevronDown className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                              {showAdvancedTrainInfo && (
+                                <div className="mt-1.5 grid grid-cols-2 gap-x-2 gap-y-1 text-[11px] bg-[#090D16] border border-slate-800 rounded-lg p-2.5">
+                                  <div>
+                                    <span className="text-slate-400">Type:</span>{' '}
+                                    <span className="text-slate-100">{selectedTrain.category}</span>
+                                  </div>
+                                  <div>
+                                    <span className="text-slate-400">Speed:</span>{' '}
+                                    <span className="font-mono tabular-nums text-emerald-300">
+                                      {Math.round(selectedTrain.speedKmh)} km/h
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <span className="text-slate-400">Distance:</span>{' '}
+                                    <span className="font-mono tabular-nums text-slate-100">
+                                      {Math.abs(selectedTrain.distanceKm - selectedTier.km).toFixed(1)} km
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <span className="text-slate-400">Arr / Dep:</span>{' '}
+                                    <span className="font-mono tabular-nums text-sky-300">
+                                      {selectedTrain.scheduledArrival} / {selectedTrain.scheduledDeparture}
+                                    </span>
+                                  </div>
+                                  <div className="col-span-2 text-slate-300">
+                                    Driver: {selectedTrain.locoPilotName} ({selectedTrain.locoId})
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          </>
+                        );
+                      })()
+                    ) : (
+                      <>
+                        <div>
+                          <div className="font-display text-lg font-bold text-slate-50 leading-tight">
+                            {selectedIdentity.trainNumber} – {selectedIdentity.trainName}
+                          </div>
+                          <div className="text-[11px] text-slate-400 mt-0.5">
+                            {selectedTrain.locoPilotName} ({selectedTrain.locoPilotShed})
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 pt-2 border-t border-slate-800 text-[11px]">
+                          <div>
+                            <span className="text-slate-400">Category:</span>{' '}
+                            <span className="text-slate-100 font-medium">
+                              {selectedTrain.category}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400">Direction:</span>{' '}
+                            <span className="text-slate-100 font-mono">
+                              {selectedTrain.direction}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400">Origin:</span>{' '}
+                            <span className="text-slate-100">{selectedTrain.originName}</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400">Destination:</span>{' '}
+                            <span className="text-slate-100">{selectedTrain.destinationName}</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400">Location:</span>{' '}
+                            <span className="text-slate-100 font-mono">
+                              {Math.abs(selectedTrain.distanceKm - selectedTier.km).toFixed(1)} km (
+                              {selectedTrain.currentCircuitId || 'Corridor'})
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400">Platform:</span>{' '}
+                            <span className="text-emerald-400 font-mono font-bold">
+                              {platformAllocations[selectedTrain.id] ||
+                                selectedTrain.assignedPlatform}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400">Arr / Dep:</span>{' '}
+                            <span className="text-sky-300 font-mono tabular-nums">
+                              {selectedTrain.scheduledArrival} / {selectedTrain.scheduledDeparture}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400">Delay:</span>{' '}
+                            <span
+                              className={`font-mono ${
+                                selectedTrain.delayMin > 0 ? 'text-amber-400' : 'text-emerald-400'
+                              }`}
+                            >
+                              {selectedTrain.delayMin > 0
+                                ? `+${selectedTrain.delayMin} min`
+                                : 'On Time'}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400">Signal:</span>{' '}
+                            <span className="text-slate-100 font-mono">
+                              {currentTrainSignal
+                                ? `${currentTrainSignal.id} (${currentTrainSignal.aspect})`
+                                : selectedTrain.currentAspect}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400">Route:</span>{' '}
+                            <span className="text-slate-100 font-mono">
+                              {currentTrainRoute ? currentTrainRoute.id : 'None Locked'}
+                            </span>
+                          </div>
+                          <div className="col-span-2">
+                            <span className="text-slate-400">Status:</span>{' '}
+                            <span className="text-amber-300 font-semibold">
+                              {selectedTrain.status.replace(/_/g, ' ')} ·{' '}
+                              {Math.round(selectedTrain.speedKmh)} km/h
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Quick Platform Allocation */}
+                        <div className="pt-2 border-t border-slate-800 space-y-1.5">
+                          <div className="text-[11px] font-semibold text-slate-300">
+                            Assign Compatible Platform
+                          </div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {(selectedTrain.direction === 'DOWN'
+                              ? ['PF-3', 'PF-4']
+                              : ['PF-2', 'PF-1']
+                            ).map((pfId) => {
+                              const assigned =
+                                (platformAllocations[selectedTrain.id] ||
+                                  selectedTrain.assignedPlatform) === pfId;
+                              return (
+                                <button
+                                  key={pfId}
+                                  type="button"
+                                  onClick={() => onAllocatePlatform(selectedTrain.id, pfId)}
+                                  className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold border transition-colors ${
+                                    assigned
+                                      ? 'bg-emerald-600/25 border-emerald-500 text-emerald-200'
+                                      : 'bg-[#090D16] border-slate-700 hover:border-amber-500 text-slate-200'
+                                  }`}
+                                >
+                                  {pfId} {pfId === 'PF-4' || pfId === 'PF-1' ? '(Loop)' : '(Main)'}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Smart Train Actions (Route Lock, Clear Signal, Contact Crew) */}
+                        <div className="pt-2 border-t border-slate-800 grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleLockRouteAction(selectedTrainArrivalRouteId)}
+                            className="py-1.5 px-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold"
+                          >
+                            Lock Arrival Route
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleLockRouteAction(selectedTrainDepartureRouteId)}
+                            className="py-1.5 px-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold"
+                          >
+                            Lock Departure
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSendRadio(
+                                'CH-2 Loco Pilot VHF',
+                                `SM ${selectedTier.stationCode} calling ${selectedTrain.trainNumber} (${selectedTrain.locoPilotName}): Confirm platform ${
+                                  platformAllocations[selectedTrain.id] ||
+                                  selectedTrain.assignedPlatform
+                                } and observe Home signal, over.`,
+                                'NORMAL',
+                                selectedTrain.trainNumber,
+                                'LOCO_PILOT'
+                              )
+                            }
+                            className="py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-[11px] font-semibold flex items-center justify-center gap-1"
+                          >
+                            <PhoneCall className="w-3 h-3 text-amber-400" />
+                            <span>Call Loco Pilot</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSendRadio(
+                                'CH-3 Section Control',
+                                `SM ${selectedTier.stationCode} to Section Control: Updating priority path for ${selectedTrain.trainNumber} (${selectedTrain.name}), over.`,
+                                'NORMAL',
+                                selectedTrain.trainNumber,
+                                'CONTROL_ROOM'
+                              )
+                            }
+                            className="py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-[11px] font-semibold flex items-center justify-center gap-1"
+                          >
+                            <PhoneCall className="w-3 h-3 text-sky-400" />
+                            <span>Control Room</span>
+                          </button>
+                        </div>
+                      </>
+                    )
                   ) : (
                     <p className="text-slate-400">
-                      Select an active train on the diagram to inspect details.
+                      Select an active train on the map to inspect details.
                     </p>
                   )}
                 </div>
               )}
 
-              {/* AI Dispatch Recommendations */}
+              {/* Helpful Suggestions / AI Dispatch Advisor */}
               <div className="bg-[#0E1523] border border-slate-800 rounded-xl p-3.5 space-y-2">
                 <div className="text-[11px] font-mono font-bold text-sky-400">
-                  AI DISPATCH ADVISOR
+                  {isBeginner ? 'HELPFUL SUGGESTIONS' : 'AI DISPATCH ADVISOR'}
                 </div>
                 {adviceList.map((adv) => (
                   <div
@@ -1329,10 +1772,12 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
                 ))}
               </div>
 
-              {/* Approaching Queue Quick Picker */}
+              {/* Approaching Trains Quick Picker */}
               <div className="bg-[#0E1523] border border-slate-800 rounded-xl p-3.5 space-y-2">
                 <div className="text-[11px] font-mono font-bold text-slate-400">
-                  APPROACHING QUEUE ({approachingTrains.length})
+                  {isBeginner
+                    ? `APPROACHING TRAINS (${approachingTrains.length})`
+                    : `APPROACHING QUEUE (${approachingTrains.length})`}
                 </div>
                 <div className="space-y-1.5">
                   {approachingTrains.slice(0, 5).map((tr) => (
@@ -1351,7 +1796,7 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
                     >
                       <span className="font-mono font-bold text-amber-400">{tr.trainNumber}</span>
                       <span className="truncate mx-2 flex-1">{tr.name}</span>
-                      <span className="font-mono text-slate-400 shrink-0">
+                      <span className="font-mono tabular-nums text-slate-400 shrink-0">
                         {Math.abs(tr.distanceKm - selectedTier.km).toFixed(1)}km
                       </span>
                     </button>

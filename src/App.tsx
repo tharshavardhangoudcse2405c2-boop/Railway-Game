@@ -11,6 +11,7 @@ import {
   applyCallingOnAuthorization,
   applyCancelRoute,
   applyInterlockingPointToggle,
+  applyOneClickSignal,
   applyRouteLockRequest,
   applySignalClearanceRequest,
   applySignalDangerSet,
@@ -557,6 +558,40 @@ export default function App() {
     [commitWorld, appendActivity]
   );
 
+  const handleOneClickSignal = useCallback(
+    (routeId: string) => {
+      const res = applyOneClickSignal(worldRef.current.interlocking, routeId, operatingMode);
+      if (!res.error) {
+        railwayAudio.playRelayClick();
+        if (!res.alreadyCleared) {
+          setCareer((prev) => {
+            const nextXp = prev.xp + 15;
+            return {
+              ...prev,
+              xp: nextXp,
+              smRank: getSmRankForXp(nextXp),
+            };
+          });
+        }
+      }
+      const nextWorld = appendActivity(
+        { ...worldRef.current, interlocking: res.interlocking },
+        res.error ? 'WARNING' : 'SIGNAL',
+        res.error || res.interlocking.lastInterlockEvent
+      );
+      commitWorld(nextWorld);
+      return {
+        error: res.error,
+        signalId: res.signalId,
+        clearedAspect: res.clearedAspect,
+        verificationSteps: res.verificationSteps,
+        faultedPointId: res.faultedPointId,
+        faultedSignalId: res.faultedSignalId,
+      };
+    },
+    [operatingMode, commitWorld, appendActivity]
+  );
+
   const handleLockRoute = useCallback(
     (routeId: string) => {
       const res = applyRouteLockRequest(worldRef.current.interlocking, routeId);
@@ -948,6 +983,7 @@ export default function App() {
         onAllocatePlatform={handleAllocatePlatform}
         onSelectTier={handleSelectTier}
         onStartScenario={handleStartScenario}
+        onOneClickSignal={handleOneClickSignal}
         onLockRoute={handleLockRoute}
         onClearSignal={handleClearSignal}
         onSetSignalDanger={handleSetSignalDanger}

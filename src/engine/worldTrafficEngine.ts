@@ -11,6 +11,7 @@ import {
   DispatchAdvice,
   InterlockingRoomState,
   MaintenanceBlock,
+  OperatingMode,
   RadioMessage,
   RouteData,
   ScenarioDef,
@@ -1595,6 +1596,188 @@ export function applyCancelRoute(
 // Legacy alias kept for convenience if any caller invokes single-call route lock
 export const applyInterlockingRouteSet = applyRouteLockRequest;
 
+const FRIENDLY_CIRCUIT_NAMES: Record<string, string> = {
+  T_UP_APP: 'West Exit Track',
+  T_DN_APP: 'West Arrival Track',
+  T_THROAT_NW: 'West Track Switch Area (Line 1)',
+  T_THROAT_W: 'West Track Switch Area (Line 2)',
+  T_PF1: 'Platform 1',
+  T_PF2: 'Platform 2',
+  T_PF3: 'Platform 3',
+  T_PF4: 'Platform 4',
+  T_THROAT_NE: 'East Track Switch Area (Line 1)',
+  T_THROAT_E: 'East Track Switch Area (Line 2)',
+  T_UP_DEP: 'East Arrival Track',
+  T_DN_DEP: 'East Exit Track',
+};
+
+export function getFriendlyCircuitName(circuitId: string, fallback?: string): string {
+  return FRIENDLY_CIRCUIT_NAMES[circuitId] || fallback || circuitId;
+}
+
+// One-Click Relaxing Station Master Signal Authorization:
+// Automatically checks track availability, aligns track direction, prepares path, and clears signal if safe.
+export function applyOneClickSignal(
+  interlocking: InterlockingRoomState,
+  routeId: string,
+  operatingMode: OperatingMode = 'BEGINNER'
+): {
+  interlocking: InterlockingRoomState;
+  error?: string;
+  signalId?: string;
+  clearedAspect?: SignalAspect;
+  alreadyCleared?: boolean;
+  verificationSteps?: string[];
+  faultedPointId?: string;
+  faultedSignalId?: string;
+} {
+  const route = KZJ_ROUTES.find((r) => r.id === routeId);
+  if (!route) return { interlocking, error: 'Train path not found.' };
+  let working = interlocking;
+  const sig = working.signals.find((s) => s.id === route.signalId);
+  if (!sig) return { interlocking, error: 'Signal not found.' };
+
+  if (sig.activeRouteId === route.id && sig.aspect !== 'RED') {
+    return {
+      interlocking: working,
+      signalId: sig.id,
+      clearedAspect: sig.aspect,
+      alreadyCleared: true,
+      verificationSteps: [
+        'Track is free and train path is ready.',
+        `Signal is already ${sig.aspect.replace(/_/g, ' ')} for this train.`,
+      ],
+    };
+  }
+
+  // If this signal had an un-cleared pending lock for another route, clear it smoothly first
+  if (sig.lockedRouteId && sig.lockedRouteId !== route.id && sig.aspect === 'RED') {
+    working = applyCancelRoute(working, sig.lockedRouteId).interlocking;
+  }
+
+  // Friendly safety pre-checks (no harsh safety score penalties in Beginner Mode)
+  if (sig.faulted) {
+    const sigName = sig.beginnerLabel || sig.name;
+    return {
+      interlocking: working,
+      signalId: sig.id,
+      faultedSignalId: sig.id,
+      error:
+        operatingMode === 'BEGINNER'
+          ? `${sigName} has a lamp fault right now. Click "Fix Signal" or "Allow Slow Entry" to guide the train in safely.`
+          : `Signal fault active on ${sig.name}: ${sig.faultReason || 'Lamp/Relay fault'}.`,
+    };
+  }
+
+  for (const [ptId] of Object.entries(route.requiredPoints)) {
+    const pt = working.points.find((p) => p.id === ptId);
+    if (!pt) continue;
+    if (pt.faulted || pt.detectionVerified === false) {
+      return {
+        interlocking: working,
+        signalId: sig.id,
+        faultedPointId: pt.id,
+        error:
+          operatingMode === 'BEGINNER'
+            ? `${pt.beginnerLabel || pt.name} needs a quick repair before trains can use this path. Click "Fix Track Switch" to repair it.`
+            : `Point detection failure on ${pt.name}. Dispatch S&T Maintenance before locking route.`,
+      };
+    }
+    if (pt.lockedByRouteId && pt.lockedByRouteId !== route.id) {
+      return {
+        interlocking: working,
+        signalId: sig.id,
+        error:
+          operatingMode === 'BEGINNER'
+            ? `Another train is currently using the track switch ahead. Wait a moment for it to pass and try again.`
+            : `Point conflict: ${pt.name} is locked by route ${pt.lockedByRouteId}.`,
+      };
+    }
+  }
+
+  for (const cid of route.trackCircuits) {
+    const c = working.circuits.find((x) => x.id === cid);
+    if (!c) continue;
+    const friendlyTrack = getFriendlyCircuitName(c.id, c.label);
+    if (c.blockedForMaintenance) {
+      return {
+        interlocking: working,
+        signalId: sig.id,
+        error:
+          operatingMode === 'BEGINNER'
+            ? `${friendlyTrack} is closed for track maintenance. Pick another free platform or clear the track block.`
+            : `Route rejected: ${c.label} is blocked for maintenance (${c.blockReason || 'Maintenance'}).`,
+      };
+    }
+    if (c.occupiedBy) {
+      const altTip =
+        route.platform === 'PF-3'
+          ? ' Try assigning Platform 4 (Loop) or wait until Platform 3 is free.'
+          : route.platform === 'PF-2'
+          ? ' Try assigning Platform 1 (Loop) or wait until Platform 2 is free.'
+          : route.platform
+          ? ' Wait a moment or pick another free platform.'
+          : ' Wait a few seconds for the train ahead to clear the exit track.';
+      return {
+        interlocking: working,
+        signalId: sig.id,
+        error:
+          operatingMode === 'BEGINNER'
+            ? `${friendlyTrack} is currently in use by Train ${c.occupiedBy}.${altTip}`
+            : `Track occupied: ${c.label} is occupied by Train ${c.occupiedBy}.`,
+      };
+    }
+    if (c.lockedRouteId && c.lockedRouteId !== route.id) {
+      return {
+        interlocking: working,
+        signalId: sig.id,
+        error:
+          operatingMode === 'BEGINNER'
+            ? `${friendlyTrack} is already reserved for another train. Wait a moment for that movement to finish.`
+            : `Route conflict: ${c.label} is already locked by ${c.lockedRouteId}.`,
+      };
+    }
+  }
+
+  // Run Stage 1 (Set Path & Align Points) + Stage 2 (Clear Signal) seamlessly
+  const lockRes = applyRouteLockRequest(working, route.id);
+  if (lockRes.error) {
+    return { interlocking: working, error: lockRes.error, signalId: sig.id };
+  }
+
+  const clearRes = applySignalClearanceRequest(lockRes.interlocking, sig.id);
+  if (clearRes.error) {
+    // Roll back pending lock if clearance fails so player never gets stuck with an orphaned lock
+    const rolledBack = applyCancelRoute(lockRes.interlocking, route.id).interlocking;
+    return { interlocking: rolledBack, error: clearRes.error, signalId: sig.id };
+  }
+
+  const friendlySteps =
+    operatingMode === 'BEGINNER'
+      ? [
+          'Track checked and free',
+          'Track direction aligned safely',
+          `Train path ready (${route.beginnerLabel || route.label})`,
+          `Signal cleared to ${clearRes.clearedAspect?.replace(/_/g, ' ')}`,
+        ]
+      : clearRes.verificationSteps;
+
+  const friendlyEvent =
+    operatingMode === 'BEGINNER'
+      ? `${sig.beginnerLabel || sig.name} cleared (${clearRes.clearedAspect?.replace(/_/g, ' ')}) — ${route.beginnerLabel || route.label}.`
+      : clearRes.interlocking.lastInterlockEvent;
+
+  return {
+    interlocking: {
+      ...clearRes.interlocking,
+      lastInterlockEvent: friendlyEvent,
+    },
+    signalId: sig.id,
+    clearedAspect: clearRes.clearedAspect,
+    verificationSteps: friendlySteps,
+  };
+}
+
 export function applyCallingOnAuthorization(
   interlocking: InterlockingRoomState,
   routeId: string
@@ -1720,7 +1903,8 @@ export function toggleCircuitMaintenanceBlock(
 export function computeDispatchAdvice(
   interlocking: InterlockingRoomState,
   approachingTrains: WorldTrainState[],
-  stationKm: number
+  stationKm: number,
+  operatingMode: OperatingMode = 'BEGINNER'
 ): DispatchAdvice[] {
   const advice: DispatchAdvice[] = [];
 
@@ -1729,11 +1913,19 @@ export function computeDispatchAdvice(
     advice.push({
       id: 'adv-pt-fault',
       severity: 'URGENT',
-      title: `Point Detection Failure on ${faultedPt.name}`,
+      title:
+        operatingMode === 'BEGINNER'
+          ? `Track Switch Needs Repair (${faultedPt.beginnerLabel || faultedPt.name})`
+          : `Point Detection Failure on ${faultedPt.name}`,
       explanation:
-        faultedPt.faultReason ||
-        'Mechanical point detection is lost. Routes using this point cannot lock.',
-      suggestedAction: 'Open Point Control or Incidents to dispatch S&T repair immediately.',
+        operatingMode === 'BEGINNER'
+          ? 'Trains cannot cross this switch until maintenance fixes it.'
+          : faultedPt.faultReason ||
+            'Mechanical point detection is lost. Routes using this point cannot lock.',
+      suggestedAction:
+        operatingMode === 'BEGINNER'
+          ? 'Open Track Direction or Incidents and click Fix Track Switch.'
+          : 'Open Point Control or Incidents to dispatch S&T repair immediately.',
     });
   }
 
@@ -1742,26 +1934,35 @@ export function computeDispatchAdvice(
     advice.push({
       id: 'adv-fault',
       severity: 'URGENT',
-      title: `Signal Fault on ${faultedSig.name}`,
+      title:
+        operatingMode === 'BEGINNER'
+          ? `Signal Repair Needed (${faultedSig.beginnerLabel || faultedSig.name})`
+          : `Signal Fault on ${faultedSig.name}`,
       explanation:
-        faultedSig.faultReason ||
-        'Main signal aspect cannot clear until repaired by S&T staff.',
+        operatingMode === 'BEGINNER'
+          ? 'This signal lamp has a fault. You can repair it in one click or allow slow 15 km/h entry.'
+          : faultedSig.faultReason ||
+            'Main signal aspect cannot clear until repaired by S&T staff.',
       suggestedAction:
-        'Select Signal to dispatch S&T repair or authorize Calling-On (15 km/h).',
+        operatingMode === 'BEGINNER'
+          ? 'Click Fix Signal on the diagram or Incidents tab.'
+          : 'Select Signal to dispatch S&T repair or authorize Calling-On (15 km/h).',
     });
   }
 
-  const lockedNotCleared = interlocking.signals.find(
-    (s) => s.lockedRouteId && s.aspect === 'RED' && !s.faulted
-  );
-  if (lockedNotCleared) {
-    advice.push({
-      id: `adv-clear-${lockedNotCleared.id}`,
-      severity: 'INFO',
-      title: `Route Locked — Clear ${lockedNotCleared.name}`,
-      explanation: `Path ${lockedNotCleared.lockedRouteId} is aligned and locked, but signal is still at Danger (Red).`,
-      suggestedAction: `Select ${lockedNotCleared.name} and click Request Signal Clearance.`,
-    });
+  if (operatingMode === 'ADVANCED') {
+    const lockedNotCleared = interlocking.signals.find(
+      (s) => s.lockedRouteId && s.aspect === 'RED' && !s.faulted
+    );
+    if (lockedNotCleared) {
+      advice.push({
+        id: `adv-clear-${lockedNotCleared.id}`,
+        severity: 'INFO',
+        title: `Route Locked — Clear ${lockedNotCleared.name}`,
+        explanation: `Path ${lockedNotCleared.lockedRouteId} is aligned and locked, but signal is still at Danger (Red).`,
+        suggestedAction: `Select ${lockedNotCleared.name} and click Request Signal Clearance.`,
+      });
+    }
   }
 
   const waitingHome = approachingTrains.filter(
@@ -1777,14 +1978,29 @@ export function computeDispatchAdvice(
     const mainFree =
       !interlocking.circuits.find((c) => c.id === mainPf)?.occupiedBy &&
       !interlocking.circuits.find((c) => c.id === mainPf)?.blockedForMaintenance;
-    const altPf = mainFree ? (isDown ? 'PF-3' : 'PF-2') : isDown ? 'PF-4' : 'PF-1';
+    const altPf = mainFree
+      ? isDown
+        ? 'Platform 3'
+        : 'Platform 2'
+      : isDown
+      ? 'Platform 4'
+      : 'Platform 1';
 
     advice.push({
       id: `adv-wait-${tr.id}`,
       severity: 'WARNING',
-      title: `Train ${tr.trainNumber} waiting at ${isDown ? 'West Home Signal' : 'East Home Signal'}`,
-      explanation: `${tr.name} (${tr.category}) is stopped at Red Home Signal.`,
-      suggestedAction: `Select ${tr.trainNumber}, lock route to ${altPf}, then clear Home Signal.`,
+      title:
+        operatingMode === 'BEGINNER'
+          ? `${tr.trainNumber} waiting at ${isDown ? 'West Home Signal' : 'East Home Signal'}`
+          : `Train ${tr.trainNumber} waiting at ${isDown ? 'West Home Signal' : 'East Home Signal'}`,
+      explanation:
+        operatingMode === 'BEGINNER'
+          ? `${tr.name} is ready to enter ${altPf}.`
+          : `${tr.name} (${tr.category}) is stopped at Red Home Signal.`,
+      suggestedAction:
+        operatingMode === 'BEGINNER'
+          ? `Select ${tr.trainNumber} and click Give Entry Signal.`
+          : `Select ${tr.trainNumber}, lock route to ${altPf}, then clear Home Signal.`,
     });
   }
 
@@ -1798,9 +2014,15 @@ export function computeDispatchAdvice(
       advice.push({
         id: 'adv-overtake',
         severity: 'INFO',
-        title: `Overtake Opportunity: ${behind.trainNumber} behind ${lead.trainNumber}`,
-        explanation: `${lead.trainNumber} (${lead.category}) is ahead of faster ${behind.trainNumber} (${behind.category}).`,
-        suggestedAction: `Route ${lead.trainNumber} to Platform 4 (Loop), clear signal, then route ${behind.trainNumber} to Platform 3 (Main).`,
+        title:
+          operatingMode === 'BEGINNER'
+            ? `Fast Train Behind: Let ${behind.trainNumber} pass ${lead.trainNumber}`
+            : `Overtake Opportunity: ${behind.trainNumber} behind ${lead.trainNumber}`,
+        explanation: `${lead.name} is slower than ${behind.name} behind it.`,
+        suggestedAction:
+          operatingMode === 'BEGINNER'
+            ? `Receive ${lead.trainNumber} on Platform 4 (Loop), then welcome ${behind.trainNumber} on Platform 3 (Main).`
+            : `Route ${lead.trainNumber} to Platform 4 (Loop), clear signal, then route ${behind.trainNumber} to Platform 3 (Main).`,
       });
     }
   }
@@ -1811,12 +2033,19 @@ export function computeDispatchAdvice(
       t.guardReady
   );
   if (readyToDepart) {
+    const pfReadable = readyToDepart.assignedPlatform.replace('PF-', 'Platform ');
     advice.push({
       id: `adv-dep-${readyToDepart.id}`,
       severity: 'INFO',
-      title: `${readyToDepart.trainNumber} Ready to Depart from ${readyToDepart.assignedPlatform}`,
-      explanation: 'Boarding & Guard brake continuity verified.',
-      suggestedAction: `Lock departure route from ${readyToDepart.assignedPlatform} and clear its Starter Signal.`,
+      title: `${readyToDepart.trainNumber} ready to leave ${pfReadable}`,
+      explanation:
+        operatingMode === 'BEGINNER'
+          ? 'Passengers have boarded and the Guard gave the OK.'
+          : 'Boarding & Guard brake continuity verified.',
+      suggestedAction:
+        operatingMode === 'BEGINNER'
+          ? `Select ${readyToDepart.trainNumber} and click Send Train.`
+          : `Lock departure route from ${readyToDepart.assignedPlatform} and clear its Starter Signal.`,
     });
   }
 
@@ -1824,8 +2053,14 @@ export function computeDispatchAdvice(
     advice.push({
       id: 'adv-nominal',
       severity: 'INFO',
-      title: 'Station Interlocking Nominal',
-      explanation: 'Track circuits clear. Incoming AI traffic running safely on schedule.',
+      title:
+        operatingMode === 'BEGINNER'
+          ? 'Everything Running Smoothly'
+          : 'Station Interlocking Nominal',
+      explanation:
+        operatingMode === 'BEGINNER'
+          ? 'All tracks are clear and trains are arriving safely on schedule.'
+          : 'Track circuits clear. Incoming AI traffic running safely on schedule.',
     });
   }
 

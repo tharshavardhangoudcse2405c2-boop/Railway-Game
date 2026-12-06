@@ -40,7 +40,8 @@ import {
   WeatherMode,
   WorldTrainState,
 } from '../types/railway';
-import { formatAspectLabel, SignalControlPanel } from './SignalControlPanel';
+import { getFriendlyCircuitName } from '../engine/worldTrafficEngine';
+import { formatAspectLabel, getFriendlySignalName, SignalControlPanel } from './SignalControlPanel';
 import { WalkieTalkieRadio } from './WalkieTalkieRadio';
 
 export interface SharedViewProps {
@@ -68,6 +69,7 @@ export interface SharedViewProps {
   onJumpToSignalControl: (signalId?: string) => void;
   onOpenWalkieTalkie: (trainId?: string) => void;
   onAllocatePlatform: (trainId: string, platformId: string) => void;
+  onOneClickAuthorize: (routeId: string) => void;
   onLockRoute: (routeId: string) => void;
   onClearSignal: (signalId: string) => void;
   onSetSignalDanger: (signalId: string) => void;
@@ -145,10 +147,12 @@ export const LiveOperationsView: React.FC<SharedViewProps> = ({
   weather,
   timeOfDay,
   cameraView,
+  operatingMode,
   onChangeCameraView,
   onJumpToDiagram,
   onJumpToSignalControl,
 }) => {
+  const isBeginner = operatingMode === 'BEGINNER';
   const approaching = trains.filter(
     (t) =>
       Math.abs(t.distanceKm - selectedTier.km) <= 20 &&
@@ -165,27 +169,27 @@ export const LiveOperationsView: React.FC<SharedViewProps> = ({
   const delayed = trains.filter((t) => t.delayMin > 0);
 
   const kpis = [
-    { label: 'Approaching Trains (20 km)', value: String(approaching.length), tone: 'text-amber-400' },
+    { label: isBeginner ? 'Approaching Trains' : 'Approaching Trains (20 km)', value: String(approaching.length), tone: 'text-amber-400' },
     { label: 'Trains at Platforms', value: `${atPlatforms.length} / 4`, tone: 'text-sky-400' },
-    { label: 'Departing Yard', value: String(departing.length), tone: 'text-emerald-400' },
+    { label: isBeginner ? 'Leaving Station' : 'Departing Yard', value: String(departing.length), tone: 'text-emerald-400' },
     {
-      label: 'Occupied Track Circuits',
+      label: isBeginner ? 'Tracks in Use' : 'Occupied Track Circuits',
       value: `${occupiedTracks.length} / ${interlocking.circuits.length}`,
       tone: 'text-red-400',
     },
-    { label: 'Available Platforms', value: `${availablePlatforms.length} Free`, tone: 'text-emerald-400' },
+    { label: 'Free Platforms', value: `${availablePlatforms.length} Free`, tone: 'text-emerald-400' },
     {
-      label: 'Locked Routes / Cleared Signals',
-      value: `${lockedRoutes.length} Locked · ${clearedSignals.length} Clear`,
+      label: isBeginner ? 'Active Train Paths' : 'Locked Routes / Cleared Signals',
+      value: isBeginner ? `${lockedRoutes.length} Ready · ${clearedSignals.length} Green` : `${lockedRoutes.length} Locked · ${clearedSignals.length} Clear`,
       tone: 'text-amber-300',
     },
     {
-      label: 'Delayed Network Trains',
+      label: isBeginner ? 'Delayed Trains' : 'Delayed Network Trains',
       value: String(delayed.length),
       tone: delayed.length > 0 ? 'text-orange-400' : 'text-emerald-400',
     },
     {
-      label: 'Station Safety & Punctuality',
+      label: isBeginner ? 'Safety & On-Time' : 'Station Safety & Punctuality',
       value: `${interlocking.safetyScore}% Safe · ${interlocking.punctualityScore}%`,
       tone: 'text-emerald-300',
     },
@@ -199,7 +203,9 @@ export const LiveOperationsView: React.FC<SharedViewProps> = ({
             Live Operations · {selectedTier.stationName} ({selectedTier.stationCode})
           </h2>
           <p className="text-xs text-slate-400">
-            Real-time station traffic overview paired with live 3D Indian Railways platform observation.
+            {isBeginner
+              ? 'Live overview of trains around your station and 3D platform camera view.'
+              : 'Real-time station traffic overview paired with live 3D Indian Railways platform observation.'}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -216,7 +222,7 @@ export const LiveOperationsView: React.FC<SharedViewProps> = ({
             onClick={() => onJumpToDiagram()}
             className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold whitespace-nowrap shrink-0 flex items-center gap-1.5"
           >
-            <span>Open Track Diagram</span>
+            <span>{isBeginner ? 'Open Track Map' : 'Open Track Diagram'}</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -279,6 +285,7 @@ export const SignalControlView: React.FC<SharedViewProps> = ({
   selectedSignalId,
   lastValidationMessage,
   onSelectSignal,
+  onOneClickAuthorize,
   onLockRoute,
   onClearSignal,
   onSetSignalDanger,
@@ -287,16 +294,24 @@ export const SignalControlView: React.FC<SharedViewProps> = ({
   onRepairSignalFault,
   onSetSignallingSystem,
 }) => {
+  const isBeginner = operatingMode === 'BEGINNER';
+
   return (
     <div className="space-y-4 h-full flex flex-col overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div>
           <h2 className="font-display text-2xl font-bold text-slate-50 flex items-center gap-2">
             <ShieldCheck className="w-5 h-5 text-emerald-400" />
-            <span>Signal Control & Interlocking Desk</span>
+            <span>
+              {isBeginner
+                ? 'Signals & Safety · 1-Click Signal Desk'
+                : 'Signal Control & Interlocking Desk'}
+            </span>
           </h2>
           <p className="text-xs text-slate-400">
-            Stage 1 locks routes and proves points while keeping signals at RED. Stage 2 explicitly clears each signal only if interlocking rules pass.
+            {isBeginner
+              ? 'Select a signal and click Give Entry Signal or Send Train. Tracks and switches are checked automatically before turning green.'
+              : 'Stage 1 locks routes and proves points while keeping signals at RED. Stage 2 explicitly clears each signal only if interlocking rules pass.'}
           </p>
         </div>
 
@@ -310,7 +325,7 @@ export const SignalControlView: React.FC<SharedViewProps> = ({
                 : 'text-slate-300'
             }`}
           >
-            4-Aspect Colour Light
+            {isBeginner ? 'Modern 4-Light' : '4-Aspect Colour Light'}
           </button>
           <button
             type="button"
@@ -321,18 +336,29 @@ export const SignalControlView: React.FC<SharedViewProps> = ({
                 : 'text-slate-300'
             }`}
           >
-            Absolute Block
+            {isBeginner ? 'Classic 2-Light' : 'Absolute Block'}
           </button>
         </div>
       </div>
 
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4 overflow-hidden">
-        {/* Left Signal Selector List (All 8 Station & Shunting Signals) */}
+        {/* Left Signal Selector List */}
         <div className="lg:col-span-5 overflow-y-auto space-y-2 pr-1">
           {interlocking.signals.map((sig) => {
             const isSel = sig.id === selectedSignalId;
             const awaitingClear = Boolean(sig.lockedRouteId && sig.aspect === 'RED' && !sig.faulted);
             const isCleared = sig.aspect !== 'RED' && !sig.faulted;
+            const activeRt = KZJ_ROUTES.find(
+              (r) => r.id === (sig.activeRouteId || sig.lockedRouteId)
+            );
+            const friendlyName = getFriendlySignalName(sig, operatingMode);
+            const plainRole =
+              sig.type === 'HOME'
+                ? 'Station Entry Signal'
+                : sig.type === 'STARTER'
+                ? 'Platform Departure Signal'
+                : 'Yard Signal';
+
             return (
               <button
                 key={sig.id}
@@ -346,16 +372,23 @@ export const SignalControlView: React.FC<SharedViewProps> = ({
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="font-mono font-bold text-amber-400 text-xs">{sig.id}</span>
+                    {!isBeginner && (
+                      <span className="font-mono font-bold text-amber-400 text-xs">{sig.id}</span>
+                    )}
                     <span className="text-sm font-semibold text-slate-100 truncate">
-                      {operatingMode === 'BEGINNER' && sig.beginnerLabel
-                        ? sig.beginnerLabel
-                        : sig.name}
+                      {friendlyName}
                     </span>
                   </div>
                   <div className="text-[11px] text-slate-400 mt-0.5 truncate">
-                    {sig.locationLabel || sig.type}
-                    {sig.lockedRouteId ? ` · Route: ${sig.lockedRouteId}` : ' · No Route Locked'}
+                    {isBeginner
+                      ? `${plainRole}${
+                          activeRt
+                            ? ` · Path: ${activeRt.beginnerLabel || activeRt.label}`
+                            : ' · No Train Path Set'
+                        }`
+                      : `${sig.locationLabel || sig.type}${
+                          sig.lockedRouteId ? ` · Route: ${sig.lockedRouteId}` : ' · No Route Locked'
+                        }`}
                   </div>
                 </div>
 
@@ -376,18 +409,36 @@ export const SignalControlView: React.FC<SharedViewProps> = ({
                     }`}
                   >
                     {sig.faulted
-                      ? 'FAULTED'
+                      ? isBeginner
+                        ? 'NEEDS FIX'
+                        : 'FAULTED'
                       : awaitingClear
-                      ? 'LOCKED · RED'
+                      ? isBeginner
+                        ? 'PATH READY'
+                        : 'LOCKED · RED'
+                      : isBeginner
+                      ? sig.aspect === 'GREEN'
+                        ? 'GREEN'
+                        : sig.aspect === 'RED'
+                        ? 'RED'
+                        : 'YELLOW'
                       : sig.aspect.replace(/_/g, ' ')}
                   </div>
                   <div className="text-[10px] text-slate-400">
                     {sig.faulted
-                      ? 'S&T Required'
+                      ? isBeginner
+                        ? 'Tap to Fix'
+                        : 'S&T Required'
                       : isCleared
-                      ? 'Cleared'
+                      ? isBeginner
+                        ? 'Signal Open'
+                        : 'Cleared'
                       : awaitingClear
-                      ? 'Ready to Clear'
+                      ? isBeginner
+                        ? 'Ready'
+                        : 'Ready to Clear'
+                      : isBeginner
+                      ? 'Stopped (Red)'
                       : 'At Danger'}
                   </div>
                 </div>
@@ -395,23 +446,33 @@ export const SignalControlView: React.FC<SharedViewProps> = ({
             );
           })}
 
-          {/* Indian Railways Aspect Legend */}
+          {/* Signal Aspect Legend */}
           <div className="bg-[#0B111C] border border-slate-800 rounded-xl p-3 space-y-1.5 text-[11px]">
-            <div className="font-semibold text-slate-200">Indian Railways Signal Aspect Rules</div>
-            <div className="text-slate-400">
-              <strong className="text-red-400">RED (Danger):</strong> Stop dead before signal. Default fail-safe state.
+            <div className="font-semibold text-slate-200">
+              {isBeginner ? 'Simple Signal Light Guide' : 'Indian Railways Signal Aspect Rules'}
             </div>
             <div className="text-slate-400">
-              <strong className="text-amber-400">YELLOW (Caution):</strong> Proceed cautiously; next stop signal is RED (or diverging loop turnout).
+              <strong className="text-red-400">{isBeginner ? 'RED (Stop):' : 'RED (Danger):'}</strong>{' '}
+              {isBeginner
+                ? 'Trains must stop here. Default safe setting.'
+                : 'Stop dead before signal. Default fail-safe state.'}
             </div>
             <div className="text-slate-400">
-              <strong className="text-amber-300">DOUBLE YELLOW (Attention):</strong> 4-Aspect signal; next signal ahead is YELLOW.
+              <strong className="text-amber-400">YELLOW (Caution):</strong>{' '}
+              {isBeginner
+                ? 'Train can enter slowly (such as into a side loop platform).'
+                : 'Proceed cautiously; next stop signal is RED (or diverging loop turnout).'}
             </div>
+            {!isBeginner && (
+              <div className="text-slate-400">
+                <strong className="text-amber-300">DOUBLE YELLOW (Attention):</strong> 4-Aspect signal; next signal ahead is YELLOW.
+              </div>
+            )}
             <div className="text-slate-400">
-              <strong className="text-emerald-400">GREEN (Clear):</strong> Main line route locked and advance block section clear.
-            </div>
-            <div className="text-slate-400">
-              <strong className="text-sky-300">CALLING-ON / SHUNT:</strong> 15 km/h restricted authority for Home failure or yard shunting.
+              <strong className="text-emerald-400">GREEN (Clear to Go):</strong>{' '}
+              {isBeginner
+                ? 'Main track ahead is completely free and safe.'
+                : 'Main line route locked and advance block section clear.'}
             </div>
           </div>
         </div>
@@ -424,6 +485,7 @@ export const SignalControlView: React.FC<SharedViewProps> = ({
             operatingMode={operatingMode}
             compact={false}
             lastValidationMessage={lastValidationMessage}
+            onOneClickAuthorize={onOneClickAuthorize}
             onLockRoute={onLockRoute}
             onClearSignal={onClearSignal}
             onSetSignalDanger={onSetSignalDanger}
@@ -443,15 +505,19 @@ export const PointControlView: React.FC<SharedViewProps> = ({
   onTogglePoint,
   onRepairPointFault,
 }) => {
+  const isBeginner = operatingMode === 'BEGINNER';
+
   return (
     <div className="space-y-4 h-full overflow-y-auto pr-1">
       <div>
         <h2 className="font-display text-2xl font-bold text-slate-50 flex items-center gap-2">
           <GitBranch className="w-5 h-5 text-amber-400" />
-          <span>Point & Turnout Control Desk</span>
+          <span>{isBeginner ? 'Track Direction & Switches' : 'Point & Turnout Control Desk'}</span>
         </h2>
         <p className="text-xs text-slate-400">
-          Switch railway points between Straight (Normal) and Diverging (Reverse). Locked, occupied, or faulted points are fail-safe protected.
+          {isBeginner
+            ? 'Send trains straight on the Main Line or turn them onto a Side Loop platform. Note: Give Entry Signal automatically sets these for you!'
+            : 'Switch railway points between Straight (Normal) and Diverging (Reverse). Locked, occupied, or faulted points are fail-safe protected.'}
         </p>
       </div>
 
@@ -461,6 +527,7 @@ export const PointControlView: React.FC<SharedViewProps> = ({
           const isFaulted = Boolean(pt.faulted || pt.detectionVerified === false);
           const isLocked = Boolean(pt.lockedByRouteId);
           const isOccupied = Boolean(dep?.occupiedBy);
+          const friendlyDep = getFriendlyCircuitName(pt.dependentTrackId, dep?.label || pt.dependentTrackId);
 
           return (
             <div
@@ -473,9 +540,11 @@ export const PointControlView: React.FC<SharedViewProps> = ({
             >
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <div className="font-mono text-xs text-amber-400 font-bold">{pt.id}</div>
+                  {!isBeginner && (
+                    <div className="font-mono text-xs text-amber-400 font-bold">{pt.id}</div>
+                  )}
                   <h3 className="font-display text-lg font-bold text-slate-50">
-                    {operatingMode === 'BEGINNER' && pt.beginnerLabel ? pt.beginnerLabel : pt.name}
+                    {isBeginner && pt.beginnerLabel ? pt.beginnerLabel : pt.name}
                   </h3>
                 </div>
                 <span
@@ -483,45 +552,71 @@ export const PointControlView: React.FC<SharedViewProps> = ({
                     isFaulted ? 'text-orange-400' : 'text-emerald-400'
                   }`}
                 >
-                  {isFaulted ? 'DETECTION FAULT' : 'PROVED · DETECTED'}
+                  {isFaulted
+                    ? isBeginner
+                      ? 'Needs Repair'
+                      : 'DETECTION FAULT'
+                    : isBeginner
+                    ? 'Working Normally'
+                    : 'PROVED · DETECTED'}
                 </span>
               </div>
 
               <div className="grid grid-cols-2 gap-2.5 bg-[#090E18] border border-slate-800 rounded-lg p-3 text-xs">
                 <div>
-                  <div className="text-slate-400">Current Position</div>
+                  <div className="text-slate-400">
+                    {isBeginner ? 'Current Direction' : 'Current Position'}
+                  </div>
                   <div className="font-mono font-bold text-amber-300 mt-0.5">
                     {pt.position === 'NORMAL'
-                      ? 'Straight (Normal · Main)'
+                      ? isBeginner
+                        ? 'Straight (Main Line)'
+                        : 'Straight (Normal · Main)'
+                      : isBeginner
+                      ? 'Turn to Loop Line'
                       : 'Diverging (Reverse · Loop)'}
                   </div>
                 </div>
                 <div>
-                  <div className="text-slate-400">Route Lock Status</div>
+                  <div className="text-slate-400">
+                    {isBeginner ? 'Safety Lock' : 'Route Lock Status'}
+                  </div>
                   <div className="font-mono text-slate-100 mt-0.5 flex items-center gap-1">
                     {isLocked ? (
                       <>
                         <Lock className="w-3 h-3 text-amber-400" />
-                        <span>Locked ({pt.lockedByRouteId})</span>
+                        <span>
+                          {isBeginner ? 'In Use (Protected)' : `Locked (${pt.lockedByRouteId})`}
+                        </span>
                       </>
                     ) : (
-                      <span>Unlocked</span>
+                      <span>{isBeginner ? 'Ready to Switch' : 'Unlocked'}</span>
                     )}
                   </div>
                 </div>
                 <div className="col-span-2">
-                  <div className="text-slate-400">Dependent Track Circuit</div>
+                  <div className="text-slate-400">
+                    {isBeginner ? 'Track Section' : 'Dependent Track Circuit'}
+                  </div>
                   <div className="font-mono text-slate-200 mt-0.5">
-                    {dep?.label || pt.dependentTrackId} ·{' '}
+                    {isBeginner ? friendlyDep : dep?.label || pt.dependentTrackId} ·{' '}
                     {isOccupied ? (
-                      <span className="text-red-400 font-bold">Occupied by {dep?.occupiedBy}</span>
+                      <span className="text-red-400 font-bold">
+                        {isBeginner ? `Track in Use by ${dep?.occupiedBy}` : `Occupied by ${dep?.occupiedBy}`}
+                      </span>
                     ) : (
-                      <span className="text-emerald-400">Clear</span>
+                      <span className="text-emerald-400">
+                        {isBeginner ? 'Track Free' : 'Clear'}
+                      </span>
                     )}
                   </div>
                 </div>
                 {isFaulted && pt.faultReason && (
-                  <div className="col-span-2 text-orange-300 text-[11px]">{pt.faultReason}</div>
+                  <div className="col-span-2 text-orange-300 text-[11px]">
+                    {isBeginner
+                      ? 'This track switch cannot move until maintenance repairs it.'
+                      : pt.faultReason}
+                  </div>
                 )}
               </div>
 
@@ -530,23 +625,31 @@ export const PointControlView: React.FC<SharedViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onRepairPointFault(pt.id)}
-                    className="flex-1 py-2 px-3 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                    className="flex-1 py-2 px-3 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
                   >
                     <Wrench className="w-3.5 h-3.5" />
-                    <span>Dispatch S&T Repair ({pt.id})</span>
+                    <span>
+                      {isBeginner ? 'Fix Track Switch' : `Dispatch S&T Repair (${pt.id})`}
+                    </span>
                   </button>
                 )}
                 <button
                   type="button"
                   disabled={isLocked || isOccupied || isFaulted}
                   onClick={() => onTogglePoint(pt.id)}
-                  className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition-colors ${
+                  className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                     isLocked || isOccupied || isFaulted
                       ? 'bg-slate-800/60 text-slate-500 cursor-not-allowed'
                       : 'bg-slate-800 hover:bg-amber-500 hover:text-slate-950 text-slate-100'
                   }`}
                 >
-                  Switch to {pt.position === 'NORMAL' ? 'Diverging (Reverse)' : 'Straight (Normal)'}
+                  {isBeginner
+                    ? `Change to ${
+                        pt.position === 'NORMAL' ? 'Turn (Loop Line)' : 'Straight (Main Line)'
+                      }`
+                    : `Switch to ${
+                        pt.position === 'NORMAL' ? 'Diverging (Reverse)' : 'Straight (Normal)'
+                      }`}
                 </button>
               </div>
             </div>
@@ -560,14 +663,17 @@ export const PointControlView: React.FC<SharedViewProps> = ({
 export const TrainManagementView: React.FC<SharedViewProps> = ({
   trains,
   selectedTier,
+  operatingMode,
   selectedTrainId,
   platformAllocations,
   onSelectTrain,
   onAllocatePlatform,
+  onOneClickAuthorize,
   onLockRoute,
   onJumpToDiagram,
   onOpenWalkieTalkie,
 }) => {
+  const isBeginner = operatingMode === 'BEGINNER';
   const [query, setQuery] = useState('');
   const [dirFilter, setDirFilter] = useState<'ALL' | 'DOWN' | 'UP'>('ALL');
 
@@ -590,30 +696,26 @@ export const TrainManagementView: React.FC<SharedViewProps> = ({
 
   const activeTrain = trains.find((t) => t.id === selectedTrainId) || filtered[0] || null;
 
-  const lockArrivalForTrain = (tr: WorldTrainState) => {
+  const getArrivalRouteId = (tr: WorldTrainState) => {
     const pf = platformAllocations[tr.id] || tr.assignedPlatform;
-    const routeId =
-      tr.direction === 'DOWN'
-        ? pf === 'PF-4'
-          ? 'R_DN_HOME_PF4'
-          : 'R_DN_HOME_PF3'
-        : pf === 'PF-1'
-        ? 'R_UP_HOME_PF1'
-        : 'R_UP_HOME_PF2';
-    onLockRoute(routeId);
+    return tr.direction === 'DOWN'
+      ? pf === 'PF-4'
+        ? 'R_DN_HOME_PF4'
+        : 'R_DN_HOME_PF3'
+      : pf === 'PF-1'
+      ? 'R_UP_HOME_PF1'
+      : 'R_UP_HOME_PF2';
   };
 
-  const lockDepartureForTrain = (tr: WorldTrainState) => {
+  const getDepartureRouteId = (tr: WorldTrainState) => {
     const pf = platformAllocations[tr.id] || tr.assignedPlatform;
-    const routeId =
-      pf === 'PF-1'
-        ? 'R_UP_START_PF1'
-        : pf === 'PF-2'
-        ? 'R_UP_START_PF2'
-        : pf === 'PF-4'
-        ? 'R_DN_START_PF4'
-        : 'R_DN_START_PF3';
-    onLockRoute(routeId);
+    return pf === 'PF-1'
+      ? 'R_UP_START_PF1'
+      : pf === 'PF-2'
+      ? 'R_UP_START_PF2'
+      : pf === 'PF-4'
+      ? 'R_DN_START_PF4'
+      : 'R_DN_START_PF3';
   };
 
   return (
@@ -621,10 +723,14 @@ export const TrainManagementView: React.FC<SharedViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div>
           <h2 className="font-display text-2xl font-bold text-slate-50">
-            Train Management ({trains.length} Unique AI Services)
+            {isBeginner
+              ? `Trains (${trains.length} Active Services)`
+              : `Train Management (${trains.length} Unique AI Services)`}
           </h2>
           <p className="text-xs text-slate-400">
-            Assign platforms, lock arrival/departure routes, or call Loco Pilots directly on VHF radio.
+            {isBeginner
+              ? 'Assign a platform, give an entry or departure signal in one click, or contact the Train Driver.'
+              : 'Assign platforms, lock arrival/departure routes, or call Loco Pilots directly on VHF radio.'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -638,7 +744,13 @@ export const TrainManagementView: React.FC<SharedViewProps> = ({
                   dirFilter === d ? 'bg-amber-500 text-slate-950 font-semibold' : 'text-slate-300'
                 }`}
               >
-                {d}
+                {isBeginner
+                  ? d === 'ALL'
+                    ? 'All'
+                    : d === 'DOWN'
+                    ? 'Eastbound'
+                    : 'Westbound'
+                  : d}
               </button>
             ))}
           </div>
@@ -662,8 +774,11 @@ export const TrainManagementView: React.FC<SharedViewProps> = ({
             <span className="font-mono font-bold text-amber-400 mr-2">{activeTrain.trainNumber}</span>
             <span className="font-semibold text-slate-100">{activeTrain.name}</span>
             <span className="text-slate-400 ml-2">
-              · {activeTrain.locoPilotName} · Platform{' '}
-              {platformAllocations[activeTrain.id] || activeTrain.assignedPlatform}
+              · {isBeginner ? `Driver ${activeTrain.locoPilotName}` : activeTrain.locoPilotName} ·{' '}
+              {(platformAllocations[activeTrain.id] || activeTrain.assignedPlatform).replace(
+                'PF-',
+                'Platform '
+              )}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -679,23 +794,31 @@ export const TrainManagementView: React.FC<SharedViewProps> = ({
                       : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
                   }`}
                 >
-                  Assign {pfId}
+                  {isBeginner ? pfId.replace('PF-', 'Platform ') : `Assign ${pfId}`}
                 </button>
               )
             )}
             <button
               type="button"
-              onClick={() => lockArrivalForTrain(activeTrain)}
-              className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold whitespace-nowrap"
+              onClick={() => {
+                const rt = getArrivalRouteId(activeTrain);
+                if (isBeginner) onOneClickAuthorize(rt);
+                else onLockRoute(rt);
+              }}
+              className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold whitespace-nowrap"
             >
-              Lock Arrival Route
+              {isBeginner ? 'Give Entry Signal' : 'Lock Arrival Route'}
             </button>
             <button
               type="button"
-              onClick={() => lockDepartureForTrain(activeTrain)}
-              className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold whitespace-nowrap"
+              onClick={() => {
+                const rt = getDepartureRouteId(activeTrain);
+                if (isBeginner) onOneClickAuthorize(rt);
+                else onLockRoute(rt);
+              }}
+              className="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold whitespace-nowrap"
             >
-              Lock Departure Route
+              {isBeginner ? 'Send Train' : 'Lock Departure Route'}
             </button>
             <button
               type="button"
@@ -703,7 +826,7 @@ export const TrainManagementView: React.FC<SharedViewProps> = ({
               className="px-2.5 py-1 rounded-lg bg-[#152035] border border-slate-700 hover:border-amber-500 text-slate-100 font-semibold whitespace-nowrap flex items-center gap-1"
             >
               <Radio className="w-3.5 h-3.5 text-amber-400" />
-              <span>Call Crew</span>
+              <span>{isBeginner ? 'Contact Train Driver' : 'Call Crew'}</span>
             </button>
           </div>
         </div>
@@ -714,8 +837,8 @@ export const TrainManagementView: React.FC<SharedViewProps> = ({
           <thead className="sticky top-0 bg-[#101827] border-b border-slate-800 text-slate-400">
             <tr>
               <th className="py-2.5 px-3">Train</th>
-              <th className="py-2.5 px-3">Category</th>
-              <th className="py-2.5 px-3">Route</th>
+              <th className="py-2.5 px-3">Type</th>
+              <th className="py-2.5 px-3">Journey</th>
               <th className="py-2.5 px-3">Distance</th>
               <th className="py-2.5 px-3">Speed</th>
               <th className="py-2.5 px-3">Platform</th>
@@ -742,10 +865,11 @@ export const TrainManagementView: React.FC<SharedViewProps> = ({
                     <div className="text-slate-100 font-medium">{tr.name}</div>
                   </td>
                   <td className="py-2.5 px-3 text-slate-300">
-                    {tr.category} (P{tr.priority})
+                    {isBeginner ? tr.category : `${tr.category} (P${tr.priority})`}
                   </td>
                   <td className="py-2.5 px-3 font-mono text-slate-300">
-                    {tr.originCode} → {tr.destinationCode} ({tr.direction})
+                    {tr.originCode} → {tr.destinationCode}{' '}
+                    {!isBeginner && `(${tr.direction})`}
                   </td>
                   <td className="py-2.5 px-3 font-mono tabular-nums text-slate-200">
                     {dist.toFixed(1)} km
@@ -753,7 +877,9 @@ export const TrainManagementView: React.FC<SharedViewProps> = ({
                   <td className="py-2.5 px-3 font-mono tabular-nums text-emerald-300">
                     {Math.round(tr.speedKmh)} km/h
                   </td>
-                  <td className="py-2.5 px-3 font-mono text-sky-300">{pf}</td>
+                  <td className="py-2.5 px-3 font-mono text-sky-300">
+                    {isBeginner ? pf.replace('PF-', 'Platform ') : pf}
+                  </td>
                   <td className="py-2.5 px-3">
                     <span className="text-slate-200 font-medium">
                       {tr.status.replace(/_/g, ' ')}
@@ -771,7 +897,7 @@ export const TrainManagementView: React.FC<SharedViewProps> = ({
                       }}
                       className="px-2.5 py-1 rounded bg-slate-800 hover:bg-amber-500 hover:text-slate-950 text-slate-200 font-semibold whitespace-nowrap"
                     >
-                      Control on Diagram
+                      {isBeginner ? 'View Train' : 'Control on Diagram'}
                     </button>
                   </td>
                 </tr>
@@ -791,12 +917,14 @@ export const PlatformManagementView: React.FC<SharedViewProps> = ({
   operatingMode,
   platformAllocations,
   onAllocatePlatform,
+  onOneClickAuthorize,
   onLockRoute,
   onClearSignal,
   onJumpToSignalControl,
   onToggleCircuitBlock,
   onPlayAnnouncement,
 }) => {
+  const isBeginner = operatingMode === 'BEGINNER';
   const [selectedCandidateTrainId, setSelectedCandidateTrainId] = useState<string>('');
   const approaching = useMemo(
     () =>
@@ -815,10 +943,16 @@ export const PlatformManagementView: React.FC<SharedViewProps> = ({
         <div>
           <h2 className="font-display text-2xl font-bold text-slate-50 flex items-center gap-2">
             <Layers className="w-5 h-5 text-sky-400" />
-            <span>Platform Management · {selectedTier.stationName}</span>
+            <span>
+              {isBeginner
+                ? `Platforms · ${selectedTier.stationName}`
+                : `Platform Management · ${selectedTier.stationName}`}
+            </span>
           </h2>
           <p className="text-xs text-slate-400">
-            Allocate platforms, lock entry/exit routes, and clear Home or Starter signals explicitly.
+            {isBeginner
+              ? 'Assign platforms to arriving trains, or give entry and departure signals in one click.'
+              : 'Allocate platforms, lock entry/exit routes, and clear Home or Starter signals explicitly.'}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -829,7 +963,7 @@ export const PlatformManagementView: React.FC<SharedViewProps> = ({
           >
             {approaching.map((tr) => (
               <option key={tr.id} value={tr.id}>
-                {tr.trainNumber} — {tr.name} ({tr.direction})
+                {tr.trainNumber} — {tr.name}
               </option>
             ))}
           </select>
@@ -857,11 +991,19 @@ export const PlatformManagementView: React.FC<SharedViewProps> = ({
           const isSignalCleared = relevantSig?.activeRouteId === targetRouteId;
 
           const status = blocked
-            ? 'UNAVAILABLE'
+            ? isBeginner
+              ? 'Closed'
+              : 'UNAVAILABLE'
             : occupantNum
-            ? 'OCCUPIED'
+            ? isBeginner
+              ? 'Track in Use'
+              : 'OCCUPIED'
             : nextArriving
-            ? 'RESERVED'
+            ? isBeginner
+              ? 'Train Coming'
+              : 'RESERVED'
+            : isBeginner
+            ? 'Free'
             : 'AVAILABLE';
           const candidate =
             approaching.find((t) => t.id === selectedCandidateTrainId) || approaching[0];
@@ -874,19 +1016,21 @@ export const PlatformManagementView: React.FC<SharedViewProps> = ({
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <h3 className="font-display text-xl font-bold text-slate-50">
-                    {operatingMode === 'BEGINNER' ? pf.beginnerTitle : pf.advancedTitle}
+                    {isBeginner ? pf.beginnerTitle : pf.advancedTitle}
                   </h3>
                   <div className="text-xs text-slate-400">
-                    Starter: {pf.starterId} ({formatAspectLabel(starterSig?.aspect || 'RED', 'ADVANCED')})
+                    {isBeginner
+                      ? `Departure Signal: ${formatAspectLabel(starterSig?.aspect || 'RED', operatingMode)}`
+                      : `Starter: ${pf.starterId} (${formatAspectLabel(starterSig?.aspect || 'RED', 'ADVANCED')})`}
                   </div>
                 </div>
                 <span
                   className={`font-mono text-xs font-bold ${
-                    status === 'UNAVAILABLE'
+                    blocked
                       ? 'text-slate-400'
-                      : status === 'OCCUPIED'
+                      : occupantNum
                       ? 'text-red-400'
-                      : status === 'RESERVED'
+                      : nextArriving
                       ? 'text-amber-300'
                       : 'text-emerald-400'
                   }`}
@@ -897,12 +1041,16 @@ export const PlatformManagementView: React.FC<SharedViewProps> = ({
 
               <div className="grid grid-cols-2 gap-2.5 text-xs bg-[#090D16] border border-slate-800 rounded-lg p-3">
                 <div>
-                  <div className="text-slate-400">Current Train</div>
+                  <div className="text-slate-400">
+                    {isBeginner ? 'Train at Platform' : 'Current Train'}
+                  </div>
                   <div className="font-mono font-semibold text-slate-100 mt-0.5">
                     {occupantTrain
                       ? `${occupantTrain.trainNumber} · ${occupantTrain.name}`
                       : blocked
-                      ? tc?.blockReason || 'Maintenance Block'
+                      ? tc?.blockReason || 'Track Closed'
+                      : isBeginner
+                      ? 'Track Free'
                       : 'Clear'}
                   </div>
                 </div>
@@ -911,11 +1059,13 @@ export const PlatformManagementView: React.FC<SharedViewProps> = ({
                   <div className="font-mono font-semibold text-amber-400 mt-0.5">
                     {nextArriving
                       ? `${nextArriving.trainNumber} (${nextArriving.scheduledArrival})`
-                      : 'None Allocated'}
+                      : 'None Assigned'}
                   </div>
                 </div>
                 <div>
-                  <div className="text-slate-400">Expected Arr / Dep</div>
+                  <div className="text-slate-400">
+                    {isBeginner ? 'Arrival / Departure' : 'Expected Arr / Dep'}
+                  </div>
                   <div className="font-mono tabular-nums text-slate-200 mt-0.5">
                     {occupantTrain
                       ? `${occupantTrain.scheduledArrival} / ${occupantTrain.scheduledDeparture}`
@@ -925,9 +1075,17 @@ export const PlatformManagementView: React.FC<SharedViewProps> = ({
                   </div>
                 </div>
                 <div>
-                  <div className="text-slate-400">Assigned Route</div>
+                  <div className="text-slate-400">
+                    {isBeginner ? 'Train Path' : 'Assigned Route'}
+                  </div>
                   <div className="font-mono text-sky-300 mt-0.5">
-                    {tc?.lockedRouteId || 'None Locked'}
+                    {tc?.lockedRouteId
+                      ? isBeginner
+                        ? 'Train Path Ready'
+                        : tc.lockedRouteId
+                      : isBeginner
+                      ? 'Not Set'
+                      : 'None Locked'}
                   </div>
                 </div>
               </div>
@@ -961,36 +1119,63 @@ export const PlatformManagementView: React.FC<SharedViewProps> = ({
                     onClick={() => onToggleCircuitBlock(pf.circuitId)}
                     className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs whitespace-nowrap"
                   >
-                    {blocked ? 'Clear Block' : 'Track Block'}
+                    {blocked
+                      ? isBeginner
+                        ? 'Open Track'
+                        : 'Clear Block'
+                      : isBeginner
+                      ? 'Close Track'
+                      : 'Track Block'}
                   </button>
                 </div>
 
-                {/* Two-Stage Controls: Lock Route -> Clear Signal */}
                 <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => onLockRoute(targetRouteId)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap ${
-                      isRouteLocked
-                        ? 'bg-amber-500/25 border border-amber-500 text-amber-200'
-                        : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
-                    }`}
-                  >
-                    {isRouteLocked
-                      ? 'Route Locked'
-                      : occupantNum
-                      ? 'Lock Departure Route'
-                      : 'Lock Arrival Route'}
-                  </button>
-
-                  {isRouteLocked && !isSignalCleared && relevantSig && (
+                  {isBeginner ? (
                     <button
                       type="button"
-                      onClick={() => onClearSignal(relevantSig.id)}
-                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap"
+                      onClick={() => onOneClickAuthorize(targetRouteId)}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap ${
+                        isSignalCleared
+                          ? 'bg-emerald-600/30 border border-emerald-500 text-emerald-200'
+                          : occupantNum
+                          ? 'bg-sky-600 hover:bg-sky-500 text-white'
+                          : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                      }`}
                     >
-                      Clear {relevantSig.id}
+                      {isSignalCleared
+                        ? 'Signal Green'
+                        : occupantNum
+                        ? 'Send Train'
+                        : 'Give Entry Signal'}
                     </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onLockRoute(targetRouteId)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap ${
+                          isRouteLocked
+                            ? 'bg-amber-500/25 border border-amber-500 text-amber-200'
+                            : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                        }`}
+                      >
+                        {isRouteLocked
+                          ? 'Route Locked'
+                          : occupantNum
+                          ? 'Lock Departure Route'
+                          : 'Lock Arrival Route'}
+                      </button>
+
+                      {isRouteLocked && !isSignalCleared && relevantSig && (
+                        <button
+                          type="button"
+                          onClick={() => onClearSignal(relevantSig.id)}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap"
+                        >
+                          Clear {relevantSig.id}
+                        </button>
+                      )}
+                    </>
                   )}
 
                   {relevantSig && (
@@ -999,7 +1184,7 @@ export const PlatformManagementView: React.FC<SharedViewProps> = ({
                       onClick={() => onJumpToSignalControl(relevantSig.id)}
                       className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold whitespace-nowrap"
                     >
-                      Inspect {relevantSig.id}
+                      {isBeginner ? 'Signal Details' : `Inspect ${relevantSig.id}`}
                     </button>
                   )}
                 </div>
@@ -1102,12 +1287,14 @@ export const WalkieTalkieView: React.FC<SharedViewProps> = ({
   trains,
   selectedTier,
   career,
+  operatingMode,
   selectedTrainId,
   radioMessages,
   onSelectTrain,
   onSendRadio,
   onPlayAnnouncement,
 }) => {
+  const isBeginner = operatingMode === 'BEGINNER';
   const activeTrain = useMemo(
     () => trains.find((t) => t.id === selectedTrainId) || trains[0] || null,
     [trains, selectedTrainId]
@@ -1119,25 +1306,27 @@ export const WalkieTalkieView: React.FC<SharedViewProps> = ({
         <div className="bg-[#0E1523] border border-slate-800 rounded-xl p-4 space-y-3">
           <div>
             <h2 className="font-display text-xl font-bold text-slate-50">
-              AI Staff Direct Call Console
+              {isBeginner ? 'Contact Train Driver & Staff' : 'AI Staff Direct Call Console'}
             </h2>
             <p className="text-xs text-slate-400">
-              Separate persistent Indian English voices per role & train crew. Conversations stay isolated per train number.
+              {isBeginner
+                ? 'Talk directly to the Train Driver, Guard, or Control Room using your station walkie-talkie.'
+                : 'Separate persistent Indian English voices per role & train crew. Conversations stay isolated per train number.'}
             </p>
           </div>
 
           {activeTrain && (
             <div className="p-3 rounded-lg bg-[#090D16] border border-slate-800 text-xs space-y-1">
               <div className="font-mono font-bold text-amber-400">
-                Target Train: {activeTrain.trainNumber} – {activeTrain.name}
+                {activeTrain.trainNumber} – {activeTrain.name}
               </div>
               <div className="text-slate-300">
-                Loco Pilot: {activeTrain.locoPilotName} ({activeTrain.locoPilotShed}) ·{' '}
+                {isBeginner ? 'Train Driver' : 'Loco Pilot'}: {activeTrain.locoPilotName} ·{' '}
                 {activeTrain.guardName}
               </div>
               <div className="text-slate-400 font-mono">
-                {activeTrain.originCode} → {activeTrain.destinationCode} · {activeTrain.direction} ·
-                Platform {activeTrain.assignedPlatform}
+                {activeTrain.originName} → {activeTrain.destinationName} ·{' '}
+                {activeTrain.assignedPlatform.replace('PF-', 'Platform ')}
               </div>
             </div>
           )}
@@ -1155,10 +1344,10 @@ export const WalkieTalkieView: React.FC<SharedViewProps> = ({
                   'LOCO_PILOT'
                 )
               }
-              className="py-2.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center justify-center gap-1.5"
+              className="py-2.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               <PhoneCall className="w-3.5 h-3.5" />
-              <span>Call Loco Pilot</span>
+              <span>{isBeginner ? 'Contact Train Driver' : 'Call Loco Pilot'}</span>
             </button>
 
             <button
@@ -1173,10 +1362,10 @@ export const WalkieTalkieView: React.FC<SharedViewProps> = ({
                   'ASSISTANT_LOCO_PILOT'
                 )
               }
-              className="py-2.5 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold flex items-center justify-center gap-1.5"
+              className="py-2.5 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               <PhoneCall className="w-3.5 h-3.5 text-amber-400" />
-              <span>Call Asst. LP</span>
+              <span>{isBeginner ? 'Contact Asst. Driver' : 'Call Asst. LP'}</span>
             </button>
 
             <button
@@ -1191,10 +1380,10 @@ export const WalkieTalkieView: React.FC<SharedViewProps> = ({
                   'GUARD'
                 )
               }
-              className="py-2.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+              className="py-2.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               <PhoneCall className="w-3.5 h-3.5" />
-              <span>Call Guard</span>
+              <span>{isBeginner ? 'Contact Guard' : 'Call Guard'}</span>
             </button>
 
             <button
@@ -1208,10 +1397,10 @@ export const WalkieTalkieView: React.FC<SharedViewProps> = ({
                   'CONTROL_ROOM'
                 )
               }
-              className="py-2.5 px-3 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+              className="py-2.5 px-3 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               <PhoneCall className="w-3.5 h-3.5" />
-              <span>Call Control Room</span>
+              <span>{isBeginner ? 'Contact Control Room' : 'Call Control Room'}</span>
             </button>
 
             <button
@@ -1225,10 +1414,10 @@ export const WalkieTalkieView: React.FC<SharedViewProps> = ({
                   'ADJACENT_SM'
                 )
               }
-              className="py-2.5 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold flex items-center justify-center gap-1.5"
+              className="py-2.5 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               <PhoneCall className="w-3.5 h-3.5 text-sky-400" />
-              <span>Call Adjacent SM</span>
+              <span>{isBeginner ? 'Contact Next Station' : 'Call Adjacent SM'}</span>
             </button>
 
             <button
@@ -1242,7 +1431,7 @@ export const WalkieTalkieView: React.FC<SharedViewProps> = ({
                   'MAINTENANCE'
                 )
               }
-              className="py-2.5 px-3 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+              className="py-2.5 px-3 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               <Wrench className="w-3.5 h-3.5" />
               <span>Call Maintenance</span>
@@ -1259,10 +1448,14 @@ export const WalkieTalkieView: React.FC<SharedViewProps> = ({
                   activeTrain.assignedPlatform
                 )
               }
-              className="w-full py-2.5 px-3 rounded-lg bg-[#152035] border border-slate-700 hover:border-amber-500 text-slate-100 text-xs font-semibold flex items-center justify-center gap-2"
+              className="w-full py-2.5 px-3 rounded-lg bg-[#152035] border border-slate-700 hover:border-amber-500 text-slate-100 text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap"
             >
               <Megaphone className="w-4 h-4 text-amber-400" />
-              <span>Broadcast Station PA Announcement ({activeTrain.trainNumber})</span>
+              <span>
+                {isBeginner
+                  ? `Announce Train at Station (${activeTrain.trainNumber})`
+                  : `Broadcast Station PA Announcement (${activeTrain.trainNumber})`}
+              </span>
             </button>
           )}
         </div>
@@ -1290,6 +1483,7 @@ export const IncidentsView: React.FC<SharedViewProps> = ({
   trains,
   weather,
   career,
+  operatingMode,
   activeScenario,
   scenarioCompleted,
   onRepairSignalFault,
@@ -1298,6 +1492,7 @@ export const IncidentsView: React.FC<SharedViewProps> = ({
   onJumpToDiagram,
   onStartScenario,
 }) => {
+  const isBeginner = operatingMode === 'BEGINNER';
   const faultedSignals = interlocking.signals.filter((s) => s.faulted);
   const faultedPoints = interlocking.points.filter(
     (p) => p.faulted || p.detectionVerified === false
@@ -1312,10 +1507,14 @@ export const IncidentsView: React.FC<SharedViewProps> = ({
       <div>
         <h2 className="font-display text-2xl font-bold text-slate-50 flex items-center gap-2">
           <ShieldAlert className="w-5 h-5 text-amber-400" />
-          <span>Active Incidents & Operational Scenarios</span>
+          <span>
+            {isBeginner ? 'Incidents & Practice Drills' : 'Active Incidents & Operational Scenarios'}
+          </span>
         </h2>
         <p className="text-xs text-slate-400">
-          Resolve point detection failures, signal faults, and track blocks, or launch realistic Station Master emergency missions.
+          {isBeginner
+            ? 'Fix any track switch or signal problems in one click, or try a relaxing practice scenario below.'
+            : 'Resolve point detection failures, signal faults, and track blocks, or launch realistic Station Master emergency missions.'}
         </p>
       </div>
 
@@ -1327,20 +1526,26 @@ export const IncidentsView: React.FC<SharedViewProps> = ({
             className="bg-orange-950/30 border border-orange-700/70 rounded-xl p-4 space-y-2.5"
           >
             <div className="text-xs font-mono font-bold text-orange-400">
-              POINT DETECTION FAILURE ({pt.id})
+              {isBeginner ? 'TRACK SWITCH NEEDS FIX' : `POINT DETECTION FAILURE (${pt.id})`}
             </div>
-            <h3 className="text-base font-bold text-slate-100">{pt.name}</h3>
+            <h3 className="text-base font-bold text-slate-100">
+              {isBeginner && pt.beginnerLabel ? pt.beginnerLabel : pt.name}
+            </h3>
             <p className="text-xs text-slate-300">
-              {pt.faultReason ||
-                'Point detection lost. All routes using this turnout are locked at Danger until repaired.'}
+              {isBeginner
+                ? 'This track switch lost position feedback. Click Fix Track Switch so trains can pass safely.'
+                : pt.faultReason ||
+                  'Point detection lost. All routes using this turnout are locked at Danger until repaired.'}
             </p>
             <button
               type="button"
               onClick={() => onRepairPointFault(pt.id)}
-              className="px-3.5 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 text-xs font-bold flex items-center gap-1.5"
+              className="px-3.5 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
             >
               <Wrench className="w-3.5 h-3.5" />
-              <span>Dispatch S&T Point Repair ({pt.id})</span>
+              <span>
+                {isBeginner ? 'Fix Track Switch' : `Dispatch S&T Point Repair (${pt.id})`}
+              </span>
             </button>
           </div>
         ))}
@@ -1351,17 +1556,23 @@ export const IncidentsView: React.FC<SharedViewProps> = ({
             className="bg-orange-950/30 border border-orange-700/70 rounded-xl p-4 space-y-2.5"
           >
             <div className="text-xs font-mono font-bold text-orange-400">
-              SIGNAL RELAY / LAMP FAULT
+              {isBeginner ? 'SIGNAL NEEDS FIX' : 'SIGNAL RELAY / LAMP FAULT'}
             </div>
-            <h3 className="text-base font-bold text-slate-100">{sig.name}</h3>
-            <p className="text-xs text-slate-300">{sig.faultReason}</p>
+            <h3 className="text-base font-bold text-slate-100">
+              {getFriendlySignalName(sig, operatingMode)}
+            </h3>
+            <p className="text-xs text-slate-300">
+              {isBeginner
+                ? 'This signal lamp needs maintenance before it can turn green.'
+                : sig.faultReason}
+            </p>
             <button
               type="button"
               onClick={() => onRepairSignalFault(sig.id)}
-              className="px-3.5 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 text-xs font-bold flex items-center gap-1.5"
+              className="px-3.5 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
             >
               <Wrench className="w-3.5 h-3.5" />
-              <span>Dispatch S&T Repair Now</span>
+              <span>{isBeginner ? 'Fix Signal' : 'Dispatch S&T Repair Now'}</span>
             </button>
           </div>
         ))}
@@ -1372,18 +1583,20 @@ export const IncidentsView: React.FC<SharedViewProps> = ({
             className="bg-amber-950/30 border border-amber-700/70 rounded-xl p-4 space-y-2.5"
           >
             <div className="text-xs font-mono font-bold text-amber-400">
-              TRACK MAINTENANCE BLOCK
+              {isBeginner ? 'TRACK CLOSED FOR WORK' : 'TRACK MAINTENANCE BLOCK'}
             </div>
-            <h3 className="text-base font-bold text-slate-100">{tc.label}</h3>
+            <h3 className="text-base font-bold text-slate-100">
+              {isBeginner ? getFriendlyCircuitName(tc.id, tc.label) : tc.label}
+            </h3>
             <p className="text-xs text-slate-300">
               {tc.blockReason || 'Track unavailable for train routing.'}
             </p>
             <button
               type="button"
               onClick={() => onToggleCircuitBlock(tc.id)}
-              className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold"
+              className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold whitespace-nowrap"
             >
-              Clear Maintenance Block
+              {isBeginner ? 'Open Track' : 'Clear Maintenance Block'}
             </button>
           </div>
         ))}
@@ -1397,7 +1610,9 @@ export const IncidentsView: React.FC<SharedViewProps> = ({
               Active {weather.replace('_', ' ')} Conditions
             </h3>
             <p className="text-xs text-slate-300">
-              Reduced visibility and wet rail braking distances in effect. Verify track circuits before clearing entry routes.
+              {isBeginner
+                ? 'Trains need extra braking distance in this weather.'
+                : 'Reduced visibility and wet rail braking distances in effect. Verify track circuits before clearing entry routes.'}
             </p>
           </div>
         )}
@@ -1411,19 +1626,21 @@ export const IncidentsView: React.FC<SharedViewProps> = ({
                 <CheckCircle2 className="w-7 h-7 text-emerald-400 shrink-0" />
                 <div>
                   <div className="text-sm font-semibold text-slate-100">
-                    All Signals, Points & Track Circuits Healthy
+                    {isBeginner
+                      ? 'All Signals, Switches & Tracks Working Smoothly'
+                      : 'All Signals, Points & Track Circuits Healthy'}
                   </div>
                   <p className="text-xs text-slate-400">
-                    {delayedTrains.length} network services are recovering schedule delays. Launch an incident drill below to practice fault handling.
+                    {delayedTrains.length} trains are running smoothly along the corridor. You can try a scenario drill below anytime.
                   </p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => onJumpToDiagram()}
-                className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold"
+                className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold whitespace-nowrap"
               >
-                Return to Diagram
+                {isBeginner ? 'Return to Track Map' : 'Return to Diagram'}
               </button>
             </div>
           )}
