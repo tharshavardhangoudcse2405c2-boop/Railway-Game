@@ -38,8 +38,13 @@ export function createLiveryTexture(
 
   const darkBg =
     bgColor === '#991B1B' ||
+    bgColor === '#7F1D1D' ||
+    bgColor === '#B91C1C' ||
     bgColor === '#14532D' ||
+    bgColor === '#0F766E' ||
     bgColor === '#1E3A8A' ||
+    bgColor === '#1D4ED8' ||
+    bgColor === '#0284C7' ||
     bgColor === '#0369A1' ||
     bgColor === '#C2410C';
   ctx.fillStyle = darkBg ? '#F8FAFC' : '#111827';
@@ -129,14 +134,14 @@ export function createStationBoardTexture(
 
   ctx.fillStyle = '#111827';
   ctx.textAlign = 'center';
-  ctx.font = 'bold 38px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(hindiName, 256, 66);
+  ctx.font = 'bold 22px "Barlow Condensed", sans-serif';
+  ctx.fillText('INDIAN RAILWAYS', 256, 56);
 
-  ctx.font = 'bold 34px "Barlow Condensed", sans-serif';
-  ctx.fillText(englishName.toUpperCase(), 256, 118);
+  ctx.font = 'bold 40px "Barlow Condensed", sans-serif';
+  ctx.fillText(englishName.toUpperCase(), 256, 114);
 
   ctx.font = 'bold 24px "JetBrains Mono", monospace';
-  ctx.fillText(`CODE: ${code}`, 256, 160);
+  ctx.fillText(`STATION CODE: ${code}`, 256, 158);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -376,7 +381,13 @@ export function buildLocomotiveModel(
     metalness: 0.25,
   });
 
-  const isHoodDiesel = spec.id === 'WDM-3A' || spec.id === 'WDP-4D' || spec.id === 'WDG-4G';
+  const isHoodDiesel =
+    spec.id === 'WDM-2' ||
+    spec.id === 'WDM-3A' ||
+    spec.id === 'WDP-4' ||
+    spec.id === 'WDP-4D' ||
+    spec.id === 'WDG-4' ||
+    spec.id === 'WDG-4G';
 
   if (spec.isTwinUnit) {
     // WAG-12B articulated twin-unit body with center gangway bellows
@@ -870,6 +881,7 @@ export interface BuiltSignalGantry {
   yellowTopLight: THREE.MeshStandardMaterial;
   yellowBotLight: THREE.MeshStandardMaterial;
   greenLight: THREE.MeshStandardMaterial;
+  callingOnLight: THREE.MeshStandardMaterial;
 }
 
 export function buildIndianSignal(): BuiltSignalGantry {
@@ -877,10 +889,15 @@ export function buildIndianSignal(): BuiltSignalGantry {
   const poleMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.6, metalness: 0.6 });
   const whiteBandMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.5 });
 
-  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 6.0, 10), poleMat);
-  mast.position.set(0, 3.0, 0);
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 6.2, 10), poleMat);
+  mast.position.set(0, 3.1, 0);
   mast.castShadow = true;
   group.add(mast);
+
+  // Ladder & Foundation Plinth
+  const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.35, 0.75), whiteBandMat);
+  plinth.position.set(0, 0.17, 0);
+  group.add(plinth);
 
   for (let y = 1.0; y < 5.0; y += 1.2) {
     const band = new THREE.Mesh(new THREE.CylinderGeometry(0.118, 0.118, 0.5, 10), whiteBandMat);
@@ -889,38 +906,48 @@ export function buildIndianSignal(): BuiltSignalGantry {
   }
 
   const head = new THREE.Mesh(
-    new THREE.BoxGeometry(0.65, 2.05, 0.45),
+    new THREE.BoxGeometry(0.68, 2.15, 0.45),
     new THREE.MeshStandardMaterial({ color: 0x090d16, roughness: 0.5 })
   );
-  head.position.set(0, 5.1, 0);
+  head.position.set(0, 5.15, 0);
   group.add(head);
 
-  const makeLamp = (yOffset: number, color: number) => {
+  // Calling-On Subsidiary Signal Box
+  const coHead = new THREE.Mesh(
+    new THREE.BoxGeometry(0.45, 0.45, 0.38),
+    new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.5 })
+  );
+  coHead.position.set(0, 3.72, 0.02);
+  group.add(coHead);
+
+  const makeLamp = (yPos: number, color: number, radius = 0.15) => {
     const mat = new THREE.MeshStandardMaterial({
       color,
       emissive: color,
       emissiveIntensity: 0.05,
       roughness: 0.2,
     });
-    const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.15, 12, 12), mat);
-    mesh.position.set(0, 5.1 + yOffset, 0.22);
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 12, 12), mat);
+    mesh.position.set(0, yPos, 0.22);
     group.add(mesh);
     return mat;
   };
 
-  const yellowTopLight = makeLamp(0.68, 0xf59e0b);
-  const greenLight = makeLamp(0.24, 0x10b981);
-  const yellowBotLight = makeLamp(-0.22, 0xf59e0b);
-  const redLight = makeLamp(-0.68, 0xef4444);
+  const yellowTopLight = makeLamp(5.83, 0xf59e0b);
+  const greenLight = makeLamp(5.39, 0x10b981);
+  const yellowBotLight = makeLamp(4.93, 0xf59e0b);
+  const redLight = makeLamp(4.47, 0xef4444);
+  const callingOnLight = makeLamp(3.72, 0xfef3c7, 0.11);
 
-  return { group, redLight, yellowTopLight, yellowBotLight, greenLight };
+  return { group, redLight, yellowTopLight, yellowBotLight, greenLight, callingOnLight };
 }
 
 export function applySignalAspectToGantry(gantry: BuiltSignalGantry, aspect: SignalAspect) {
-  gantry.redLight.emissiveIntensity = aspect === 'RED' ? 4.5 : 0.04;
+  gantry.redLight.emissiveIntensity = aspect === 'RED' || aspect === 'CALLING_ON' ? 4.5 : 0.04;
   gantry.yellowBotLight.emissiveIntensity = aspect === 'YELLOW' || aspect === 'DOUBLE_YELLOW' ? 4.5 : 0.04;
   gantry.yellowTopLight.emissiveIntensity = aspect === 'DOUBLE_YELLOW' ? 4.5 : 0.04;
   gantry.greenLight.emissiveIntensity = aspect === 'GREEN' ? 4.5 : 0.04;
+  gantry.callingOnLight.emissiveIntensity = aspect === 'CALLING_ON' ? 4.8 : 0.03;
 }
 
 export function buildStationComplex(
@@ -937,101 +964,208 @@ export function buildStationComplex(
   });
 
   // Main Down Platform (left of X=0) & Island Platform (between Up Main X=5.4 & Loop X=10.8)
-  const platformMesh = new THREE.Mesh(new THREE.BoxGeometry(7.2, 1.05, 195), platformMat);
-  platformMesh.position.set(-5.3, 0.52, 0);
+  const platformMesh = new THREE.Mesh(new THREE.BoxGeometry(7.6, 1.05, 220), platformMat);
+  platformMesh.position.set(-5.5, 0.52, 0);
   platformMesh.receiveShadow = true;
   stationGroup.add(platformMesh);
 
-  const islandPlatform = new THREE.Mesh(new THREE.BoxGeometry(2.9, 1.05, 185), platformMat);
+  const islandPlatform = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.05, 210), platformMat);
   islandPlatform.position.set(8.1, 0.52, 0);
   islandPlatform.receiveShadow = true;
   stationGroup.add(islandPlatform);
 
-  const tactileEdge = new THREE.Mesh(
-    new THREE.BoxGeometry(0.28, 1.07, 195),
-    new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.6 })
-  );
-  tactileEdge.position.set(-1.82, 0.52, 0);
-  stationGroup.add(tactileEdge);
+  const outerUpLoopPlatform = new THREE.Mesh(new THREE.BoxGeometry(3.6, 1.05, 195), platformMat);
+  outerUpLoopPlatform.position.set(14.5, 0.52, 0);
+  outerUpLoopPlatform.receiveShadow = true;
+  stationGroup.add(outerUpLoopPlatform);
 
-  // Shelter Roof & Pillars
-  const shelterRoof = new THREE.Mesh(
-    new THREE.BoxGeometry(6.4, 0.16, 84),
-    new THREE.MeshStandardMaterial({ color: 0x1e40af, roughness: 0.5, metalness: 0.3 })
-  );
-  shelterRoof.position.set(-5.4, 4.4, 0);
+  // Tactile Yellow Edges along all platform faces
+  const tactileMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.6 });
+  for (const tx of [-1.82, 6.62, 9.58, 12.82]) {
+    const tactileEdge = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.07, 200), tactileMat);
+    tactileEdge.position.set(tx, 0.52, 0);
+    stationGroup.add(tactileEdge);
+  }
+
+  // Main Platform & Island Shelter Roofs (Indian Railways Blue Corrugated Tin)
+  const canopyMat = new THREE.MeshStandardMaterial({ color: 0x1e40af, roughness: 0.5, metalness: 0.3 });
+  const shelterRoof = new THREE.Mesh(new THREE.BoxGeometry(6.6, 0.16, 104), canopyMat);
+  shelterRoof.position.set(-5.3, 4.45, 0);
+  shelterRoof.castShadow = true;
   stationGroup.add(shelterRoof);
 
-  // Station Master Building & Platform Office Window
+  const islandRoof = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.14, 84), canopyMat);
+  islandRoof.position.set(8.1, 4.35, 0);
+  islandRoof.castShadow = true;
+  stationGroup.add(islandRoof);
+
+  // Station Master Building & Ticket Counter Wing
   const smBuilding = new THREE.Mesh(
-    new THREE.BoxGeometry(5.5, 4.2, 18),
+    new THREE.BoxGeometry(5.5, 4.2, 20),
     new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.78 })
   );
   smBuilding.position.set(-10.8, 2.6, -12);
   smBuilding.castShadow = true;
   stationGroup.add(smBuilding);
 
+  const ticketHall = new THREE.Mesh(
+    new THREE.BoxGeometry(5.2, 3.8, 16),
+    new THREE.MeshStandardMaterial({ color: 0xfde68a, roughness: 0.8 })
+  );
+  ticketHall.position.set(-10.6, 2.4, 14);
+  ticketHall.castShadow = true;
+  stationGroup.add(ticketHall);
+
+  const ticketCounterSign = new THREE.Mesh(
+    new THREE.BoxGeometry(0.18, 0.55, 6.5),
+    new THREE.MeshStandardMaterial({ color: 0x1e3a8a, roughness: 0.5 })
+  );
+  ticketCounterSign.position.set(-7.95, 3.6, 14);
+  stationGroup.add(ticketCounterSign);
+
   const smOfficeWindow = new THREE.Mesh(
     new THREE.BoxGeometry(0.14, 1.6, 5.2),
-    new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.15, emissive: 0xfef08a, emissiveIntensity: 0.45 })
+    new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      roughness: 0.15,
+      emissive: 0xfef08a,
+      emissiveIntensity: 0.45,
+    })
   );
   smOfficeWindow.position.set(-8.0, 2.8, -12);
   stationGroup.add(smOfficeWindow);
 
-  // Foot-Over-Bridge (FOB) spanning across all 3 broad-gauge tracks
+  // 25kV AC OHE Portal Masts spanning across all tracks
+  const oheSteelMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.5, metalness: 0.7 });
+  const wireMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4, metalness: 0.8 });
+  for (let oz = -90; oz <= 90; oz += 36) {
+    for (const ox of [-2.0, 12.6]) {
+      const mast = new THREE.Mesh(new THREE.BoxGeometry(0.24, 7.6, 0.24), oheSteelMat);
+      mast.position.set(ox, 3.8, oz);
+      stationGroup.add(mast);
+    }
+    const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(15.2, 0.22, 0.22), oheSteelMat);
+    crossBeam.position.set(5.3, 6.9, oz);
+    stationGroup.add(crossBeam);
+  }
+  for (const wx of [0, 5.4, 10.8]) {
+    const contactWire = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 220), wireMat);
+    contactWire.position.set(wx, 5.65, 0);
+    stationGroup.add(contactWire);
+  }
+
+  // Foot-Over-Bridge (FOB) spanning across all broad-gauge tracks with stairs
   const fobMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.55, metalness: 0.65 });
-  const fobBridge = new THREE.Mesh(new THREE.BoxGeometry(21, 0.35, 3.2), fobMat);
-  fobBridge.position.set(4.5, 7.35, 22);
+  const fobBridge = new THREE.Mesh(new THREE.BoxGeometry(22.5, 0.38, 3.4), fobMat);
+  fobBridge.position.set(4.8, 7.45, 24);
   fobBridge.castShadow = true;
   stationGroup.add(fobBridge);
-  for (const fx of [-5.2, 8.1, 14.2]) {
-    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.45, 7.3, 0.45), fobMat);
-    leg.position.set(fx, 3.65, 22);
+  for (const fx of [-5.2, 8.1, 14.5]) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.45, 7.4, 0.45), fobMat);
+    leg.position.set(fx, 3.7, 24);
     stationGroup.add(leg);
   }
+
+  // Platform Lamp Posts (emissive glow controlled dynamically by Day/Night lighting!)
+  const platformLampMats: THREE.MeshStandardMaterial[] = [];
+  for (let lz = -54; lz <= 54; lz += 27) {
+    for (const lx of [-3.6, 8.1]) {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 4.2, 8), oheSteelMat);
+      pole.position.set(lx, 3.1, lz);
+      stationGroup.add(pole);
+
+      const lampMat = new THREE.MeshStandardMaterial({
+        color: 0xfef9c3,
+        emissive: 0xfde047,
+        emissiveIntensity: 0.25,
+      });
+      const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.12, 0.3), lampMat);
+      bulb.position.set(lx, 5.15, lz);
+      stationGroup.add(bulb);
+      platformLampMats.push(lampMat);
+    }
+  }
+
+  // Concrete Passenger Benches & Drinking Water Booth
+  const benchMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.75 });
+  for (const bz of [-28, -4, 16, 36]) {
+    const bench = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.52, 2.4), benchMat);
+    bench.position.set(-5.4, 1.31, bz);
+    stationGroup.add(bench);
+  }
+
+  const waterBooth = new THREE.Mesh(
+    new THREE.BoxGeometry(1.5, 2.3, 2.2),
+    new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.55 })
+  );
+  waterBooth.position.set(-6.5, 2.2, -24);
+  stationGroup.add(waterBooth);
 
   // Tea / Refreshment Stall on Platform
   const stall = new THREE.Mesh(
     new THREE.BoxGeometry(2.2, 2.6, 4.4),
     new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.6 })
   );
-  stall.position.set(-6.4, 2.35, 10);
+  stall.position.set(-6.4, 2.35, 8);
   stationGroup.add(stall);
 
+  // Perimeter Station Trees (grounded clusters beyond the yard)
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x573b26, roughness: 0.9 });
+  const leafMat = new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.85 });
+  for (let tz = -90; tz <= 90; tz += 26) {
+    for (const tx of [-22, 24]) {
+      const tree = new THREE.Group();
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.38, 3.4, 8), trunkMat);
+      trunk.position.y = 1.7;
+      tree.add(trunk);
+      const crown = new THREE.Mesh(new THREE.DodecahedronGeometry(2.2, 1), leafMat);
+      crown.position.y = 4.4;
+      tree.add(crown);
+      tree.position.set(tx + (tz % 5), 0, tz);
+      stationGroup.add(tree);
+    }
+  }
+
   // LED Train Indicator Display Board suspended under platform shelter
-  const displayTex = createPlatformDisplayTexture('12727', 'GODAVARI SF EXP', 'PF-3');
+  const displayTex = createPlatformDisplayTexture('20833', 'VANDE BHARAT EXP', 'PF-3');
   const displayMat = new THREE.MeshBasicMaterial({ map: displayTex });
   const ledBoard = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.68, 2.8), displayMat);
   ledBoard.position.set(-3.2, 3.75, -18);
   ledBoard.rotation.y = Math.PI / 2;
   stationGroup.add(ledBoard);
 
-  // Animated Platform Passengers, Red-Shirt Porters (Coolies) & RPF Staff
+  // Animated Platform Passengers, Red-Shirt Porters (Coolies), Vendors & RPF Staff
   const pillarMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.5 });
   const walkerGroups: Array<{ mesh: THREE.Group; baseZ: number; dir: number; speed: number }> = [];
   const attireColors = [0xe11d48, 0xf59e0b, 0x2563eb, 0xf8fafc, 0x10b981, 0xdc2626, 0x475569];
 
-  for (let pz = -36; pz <= 36; pz += 12) {
-    const p = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 3.4, 8), pillarMat);
-    p.position.set(-4.2, 2.7, pz);
-    stationGroup.add(p);
+  for (let pz = -42; pz <= 42; pz += 7) {
+    if (pz % 14 === 0) {
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 3.4, 8), pillarMat);
+      p.position.set(-4.2, 2.7, pz);
+      stationGroup.add(p);
+    }
 
-    // Waiting or walking person (body + head + optional luggage box for Coolie)
     const person = new THREE.Group();
-    const isCoolie = Math.abs(pz) === 12;
-    const bodyColor = isCoolie ? 0xdc2626 : attireColors[Math.abs(pz) % attireColors.length];
+    const isCoolie = Math.abs(pz) === 14 || Math.abs(pz) === 28;
+    const isRpf = pz === 0;
+    const bodyColor = isCoolie
+      ? 0xdc2626
+      : isRpf
+      ? 0x78350f
+      : attireColors[Math.abs(pz) % attireColors.length];
     const body = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.21, 0.98, 4, 8),
+      new THREE.CapsuleGeometry(0.2, 0.94, 4, 8),
       new THREE.MeshStandardMaterial({ color: bodyColor, roughness: 0.72 })
     );
-    body.position.y = 0.75;
+    body.position.y = 0.72;
     person.add(body);
 
     const head = new THREE.Mesh(
       new THREE.SphereGeometry(0.15, 8, 8),
       new THREE.MeshStandardMaterial({ color: 0x8d5524, roughness: 0.7 })
     );
-    head.position.y = 1.44;
+    head.position.y = 1.41;
     person.add(head);
 
     if (isCoolie) {
@@ -1039,22 +1173,27 @@ export function buildStationComplex(
         new THREE.BoxGeometry(0.45, 0.28, 0.35),
         new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.8 })
       );
-      trunk.position.y = 1.66;
+      trunk.position.y = 1.64;
       person.add(trunk);
     }
 
-    const startZ = pz + 3;
-    person.position.set(-2.9 - (Math.abs(pz) % 3) * 0.65, 1.05, startZ);
+    const onIsland = Math.abs(pz) % 3 === 1;
+    const startZ = pz + 2;
+    person.position.set(
+      onIsland ? 8.1 + (pz % 2 === 0 ? -0.6 : 0.6) : -2.8 - (Math.abs(pz) % 3) * 0.65,
+      1.05,
+      startZ
+    );
     stationGroup.add(person);
     walkerGroups.push({
       mesh: person,
       baseZ: startZ,
-      dir: pz % 24 === 0 ? 1 : -1,
-      speed: 0.8 + (Math.abs(pz) % 5) * 0.22,
+      dir: pz % 2 === 0 ? 1 : -1,
+      speed: 0.75 + (Math.abs(pz) % 5) * 0.2,
     });
   }
 
-  // Iconic Golden Yellow Hindi/English Station Nameboard
+  // Iconic Golden Yellow English Station Nameboard
   const initialBoardTex = createStationBoardTexture(initialName, initialHindi, initialCode);
   const boardMat = new THREE.MeshStandardMaterial({ map: initialBoardTex, roughness: 0.45 });
   const boardMesh = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.75, 4.6), boardMat);
@@ -1068,6 +1207,7 @@ export function buildStationComplex(
     boardMat,
     displayMat,
     walkerGroups,
+    platformLampMats,
   };
 }
 

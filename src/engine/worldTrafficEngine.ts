@@ -4,20 +4,25 @@ import {
   INITIAL_KZJ_SIGNALS,
   INITIAL_MAINTENANCE_BLOCKS,
   KZJ_ROUTES,
+  TRAINS,
 } from '../data/indianRailwaysData';
 import {
+  ActivityLogEntry,
+  DispatchAdvice,
   InterlockingRoomState,
   MaintenanceBlock,
   RadioMessage,
   RouteData,
+  ScenarioDef,
   SignalAspect,
+  SignallingSystemType,
   StationTier,
   StationTrafficTrain,
   WorldTrainState,
 } from '../types/railway';
 
 export interface WorldSimulationState {
-  simClockSeconds: number; // 0 to 86400 (24h railway clock)
+  simClockSeconds: number;
   timeScale: 1 | 5 | 20;
   paused: boolean;
   trains: WorldTrainState[];
@@ -25,6 +30,65 @@ export interface WorldSimulationState {
   interlocking: InterlockingRoomState;
   radioFeed: RadioMessage[];
   overtakeLog: string[];
+  activityLog: ActivityLogEntry[];
+  recentAnnouncements: Array<{
+    trainNumber: string;
+    trainName: string;
+    platform: string;
+    kind: 'ARRIVAL' | 'DEPARTURE';
+  }>;
+  recentHornTrigger: boolean;
+}
+
+const LOCO_PILOT_ROSTER: Array<{ lp: string; shed: string; guard: string }> = [
+  { lp: 'LP Rajeshwar Rao', shed: 'Lallaguda (LGD)', guard: 'Guard S. K. Verma' },
+  { lp: 'LP Anita Deshmukh', shed: 'Secunderabad (SC)', guard: 'Guard P. Ramesh' },
+  { lp: 'LP Vikram Reddy', shed: 'Vijayawada (BZA)', guard: 'Guard M. Venkat' },
+  { lp: 'LP Karthik Iyer', shed: 'Kazipet (KZJ)', guard: 'Guard R. Srinivas' },
+  { lp: 'LP Meena Kumari', shed: 'Lallaguda (LGD)', guard: 'Guard A. K. Nair' },
+  { lp: 'LP Harish Tiwari', shed: 'Bhusaval (BSL)', guard: 'Guard D. Chatterjee' },
+  { lp: 'LP Sanjay Kulkarni', shed: 'Guntakal (GTL)', guard: 'Guard K. Balaiah' },
+  { lp: 'LP Priya Krishnan', shed: 'Royapuram (RPM)', guard: 'Guard T. Subramaniam' },
+  { lp: 'LP Manoj Yadav', shed: 'Moula Ali (MLY)', guard: 'Guard N. Prasad' },
+  { lp: 'LP Arvind Choudhary', shed: 'Kazipet (KZJ)', guard: 'Guard B. Mahender' },
+  { lp: 'LP Deepika Menon', shed: 'Vijayawada (BZA)', guard: 'Guard V. Satish' },
+  { lp: 'LP Suresh Patel', shed: 'Vadodara (BRC)', guard: 'Guard H. Chauhan' },
+  { lp: 'LP Arjun Singh', shed: 'Ghaziabad (GZB)', guard: 'Guard R. Mishra' },
+  { lp: 'LP Kavita Joshi', shed: 'Pune (PA)', guard: 'Guard S. Deshpande' },
+  { lp: 'LP Naveen Babu', shed: 'Gooty (GY)', guard: 'Guard G. Narasimha' },
+  { lp: 'LP Prakash Shetty', shed: 'Hubballi (UBL)', guard: 'Guard M. Patil' },
+  { lp: 'LP Rohan Sengupta', shed: 'Howrah (HWH)', guard: 'Guard P. Banerjee' },
+  { lp: 'LP Venkata Sai', shed: 'Vijayawada (BZA)', guard: 'Guard K. Srinivas' },
+  { lp: 'LP Imran Khan', shed: 'Jhansi (JHS)', guard: 'Guard F. Siddiqui' },
+  { lp: 'LP Gopalakrishna M.', shed: 'Erode (ED)', guard: 'Guard S. Murugan' },
+  { lp: 'LP Sameer Kulkarni', shed: 'Kalyan (KYN)', guard: 'Guard A. Sawant' },
+  { lp: 'LP Tarun Sharma', shed: 'Tughlakabad (TKD)', guard: 'Guard Y. Saxena' },
+];
+
+const STATION_NAME_BY_CODE: Record<string, string> = {
+  SC: 'Secunderabad Jn',
+  BZA: 'Vijayawada Jn',
+  VSKP: 'Visakhapatnam Jn',
+  KZJ: 'Kazipet Jn',
+  WL: 'Warangal',
+  KI: 'Kondapalli',
+  KMT: 'Khammam',
+  BG: 'Bhongir',
+  ALER: 'Aler',
+  HYB: 'Hyderabad Decan',
+  GNT: 'Guntur Jn',
+  RJY: 'Rajahmundry',
+  MAS: 'MGR Chennai Central',
+  SBC: 'KSR Bengaluru',
+  NDLS: 'New Delhi',
+  HWH: 'Howrah Jn',
+  MMCT: 'Mumbai Central',
+  CSMT: 'Mumbai CSMT',
+  PUNE: 'Pune Jn',
+};
+
+function stationLabel(code: string): string {
+  return STATION_NAME_BY_CODE[code] || code;
 }
 
 export function formatRailwayClock(totalSec: number): string {
@@ -35,166 +99,283 @@ export function formatRailwayClock(totalSec: number): string {
   return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
 }
 
+export function resolveActiveTrainIdentity(
+  trains: WorldTrainState[],
+  trainNumber?: string | null
+): { valid: boolean; trainNumber: string; trainName: string; displayLabel: string } {
+  if (!trainNumber) {
+    return {
+      valid: false,
+      trainNumber: 'UNKNOWN',
+      trainName: 'Unknown Train – Identity Pending',
+      displayLabel: 'Unknown Train – Identity Pending',
+    };
+  }
+  const found = trains.find((t) => t.trainNumber === trainNumber);
+  if (!found) {
+    return {
+      valid: false,
+      trainNumber: 'UNKNOWN',
+      trainName: 'Unknown Train – Identity Pending',
+      displayLabel: 'Unknown Train – Identity Pending',
+    };
+  }
+  return {
+    valid: true,
+    trainNumber: found.trainNumber,
+    trainName: found.name,
+    displayLabel: `${found.trainNumber} – ${found.name}`,
+  };
+}
+
+function buildScheduleTimes(baseMin: number, haltMin: number): { arr: string; dep: string } {
+  const m1 = ((baseMin % 1440) + 1440) % 1440;
+  const m2 = ((baseMin + haltMin) % 1440 + 1440) % 1440;
+  const fmt = (m: number) =>
+    `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  return { arr: fmt(m1), dep: fmt(m2) };
+}
+
 export function createInitialWorldState(
   route: RouteData,
-  playerTrainNumber: string,
-  playerLocoId: string,
-  playerStartKm: number,
+  featuredTrainNumber: string,
   stationTier: StationTier,
-  playerIsDriver: boolean
+  signallingSystem: SignallingSystemType = 'MACL_4_ASPECT',
+  scenario?: ScenarioDef | null
 ): WorldSimulationState {
   const total = route.totalKm;
-  const seedTrains: WorldTrainState[] = [
-    {
-      id: 'player-train',
-      trainNumber: playerTrainNumber,
-      name: playerTrainNumber === '20833' ? 'Vande Bharat Express' : 'Assigned Service',
-      category: playerTrainNumber === '20833' ? 'Vande Bharat' : playerTrainNumber === 'BOXN-59' ? 'Freight' : 'Superfast',
-      priority: playerTrainNumber === '20833' || playerTrainNumber === '12951' || playerTrainNumber === '12301' ? 1 : playerTrainNumber === 'BOXN-59' ? 5 : 2,
-      locoId: playerLocoId,
-      routeId: route.id,
-      direction: 'DOWN',
-      distanceKm: playerStartKm,
-      speedKmh: 0,
-      targetSpeedKmh: 110,
-      maxSpeedKmh: playerTrainNumber === 'BOXN-59' ? 75 : 130,
-      lane: 'DOWN_MAIN',
-      lengthMeters: 260,
-      status: 'RUNNING',
-      delayMin: 0,
-      nextStationCode: route.stations[1]?.code || 'KZJ',
-      assignedPlatform: 'PF-3',
-      currentAspect: 'GREEN',
-      haltRemainingSec: 0,
-      isPlayerTrain: playerIsDriver,
-    },
-    // Slow Freight train just ahead of Kazipet so overtaking happens naturally!
-    {
-      id: 'ai-boxn-59',
-      trainNumber: 'BOXN-59',
-      name: 'Kazipet Thermal Coal Freight',
-      category: 'Freight',
-      priority: 5,
-      locoId: 'WAG-12B',
-      routeId: route.id,
-      direction: 'DOWN',
-      distanceKm: Math.min(total - 10, playerStartKm + 2.4),
-      speedKmh: 48,
-      targetSpeedKmh: 58,
-      maxSpeedKmh: 75,
-      lane: 'DOWN_MAIN',
-      lengthMeters: 480,
-      status: 'RUNNING',
-      delayMin: 6,
-      nextStationCode: 'KZJ',
-      assignedPlatform: 'PF-4',
-      currentAspect: 'YELLOW',
-      haltRemainingSec: 0,
-    },
-    // Parallel / opposing AI trains along the corridor
-    {
-      id: 'ai-12704',
-      trainNumber: '12704',
-      name: 'Falaknuma Express (UP)',
-      category: 'Superfast',
-      priority: 2,
-      locoId: 'WAP-7',
-      routeId: route.id,
-      direction: 'UP',
-      distanceKm: Math.min(total - 5, playerStartKm + 14),
-      speedKmh: 112,
-      targetSpeedKmh: 118,
-      maxSpeedKmh: 130,
-      lane: 'UP_MAIN',
-      lengthMeters: 310,
-      status: 'RUNNING',
-      delayMin: 0,
-      nextStationCode: 'SC',
-      assignedPlatform: 'PF-2',
-      currentAspect: 'GREEN',
-      haltRemainingSec: 0,
-    },
-    {
-      id: 'ai-67262',
-      trainNumber: '67262',
-      name: 'Secunderabad–Kazipet MEMU',
-      category: 'MEMU',
-      priority: 4,
-      locoId: 'MEMU-3P',
-      routeId: route.id,
-      direction: 'DOWN',
-      distanceKm: Math.max(2, playerStartKm - 5.5),
-      speedKmh: 78,
-      targetSpeedKmh: 90,
-      maxSpeedKmh: 100,
-      lane: 'DOWN_MAIN',
-      lengthMeters: 170,
-      status: 'RUNNING',
-      delayMin: 2,
-      nextStationCode: 'KZJ',
-      assignedPlatform: 'PF-4',
-      currentAspect: 'DOUBLE_YELLOW',
-      haltRemainingSec: 0,
-    },
-    {
-      id: 'ai-20834',
-      trainNumber: '20834',
-      name: 'VSKP–SC Vande Bharat (UP)',
-      category: 'Vande Bharat',
-      priority: 1,
-      locoId: 'VB-TRAIN18',
-      routeId: route.id,
-      direction: 'UP',
-      distanceKm: Math.min(total - 8, playerStartKm + 4.8),
-      speedKmh: 124,
-      targetSpeedKmh: 130,
-      maxSpeedKmh: 130,
-      lane: 'UP_MAIN',
-      lengthMeters: 240,
-      status: 'RUNNING',
-      delayMin: 0,
-      nextStationCode: 'KZJ',
-      assignedPlatform: 'PF-2',
-      currentAspect: 'GREEN',
-      haltRemainingSec: 0,
-    },
-  ];
+  const stKm = stationTier.km;
+  const clampKm = (km: number) => Math.max(1, Math.min(total - 1, Number(km.toFixed(2))));
 
-  // Populate additional background traffic across the full corridor (20+ simultaneous trains)
+  const usedNumbers = new Set<string>();
+  const seedTrains: WorldTrainState[] = [];
+
+  const registerTrain = (partial: Omit<WorldTrainState, 'locoPilotName' | 'locoPilotShed' | 'guardName' | 'voiceSeed'>) => {
+    if (usedNumbers.has(partial.trainNumber)) return;
+    usedNumbers.add(partial.trainNumber);
+    const idx = seedTrains.length;
+    const crew = LOCO_PILOT_ROSTER[idx % LOCO_PILOT_ROSTER.length];
+    seedTrains.push({
+      ...partial,
+      locoPilotName: crew.lp,
+      locoPilotShed: crew.shed,
+      guardName: crew.guard,
+      voiceSeed: idx + 1,
+    });
+  };
+
+  // 1. Slow freight approaching West Home (ideal to loop onto PF-4!)
+  registerTrain({
+    id: 'ai-boxn-59',
+    trainNumber: 'BOXN-59',
+    name: 'Thermal Coal Freight (Sim)',
+    category: 'Freight',
+    priority: 5,
+    locoId: 'WAG-12B',
+    routeId: route.id,
+    originCode: 'KZJ',
+    originName: 'Kazipet Yard',
+    destinationCode: 'KI',
+    destinationName: 'Kondapalli VTPS',
+    scheduledArrival: '17:22',
+    scheduledDeparture: '17:38',
+    isVerifiedRealData: false,
+    direction: 'DOWN',
+    distanceKm: clampKm(stKm - 1.55),
+    speedKmh: 50,
+    targetSpeedKmh: 58,
+    maxSpeedKmh: 75,
+    lane: 'DOWN_MAIN',
+    lengthMeters: 460,
+    status: 'RUNNING',
+    delayMin: 6,
+    nextStationCode: stationTier.stationCode,
+    assignedPlatform: 'PF-4',
+    currentAspect: 'YELLOW',
+    currentSignalId: 'S1',
+    currentCircuitId: 'T_DN_APP',
+    haltRemainingSec: 0,
+    doesStopAtStation: true,
+  });
+
+  // 2. High-priority Vande Bharat following behind BOXN-59 for overtake
+  registerTrain({
+    id: 'ai-20833',
+    trainNumber: '20833',
+    name: 'Secunderabad – Visakhapatnam Vande Bharat',
+    category: 'Vande Bharat',
+    priority: 1,
+    locoId: 'VB-TRAIN18',
+    routeId: route.id,
+    originCode: 'SC',
+    originName: 'Secunderabad Jn',
+    destinationCode: 'VSKP',
+    destinationName: 'Visakhapatnam Jn',
+    scheduledArrival: '17:25',
+    scheduledDeparture: '17:27',
+    isVerifiedRealData: true,
+    direction: 'DOWN',
+    distanceKm: clampKm(stKm - 4.9),
+    speedKmh: 122,
+    targetSpeedKmh: 130,
+    maxSpeedKmh: 130,
+    lane: 'DOWN_MAIN',
+    lengthMeters: 240,
+    status: 'RUNNING',
+    delayMin: 0,
+    nextStationCode: stationTier.stationCode,
+    assignedPlatform: 'PF-3',
+    currentAspect: 'GREEN',
+    currentSignalId: 'S1',
+    currentCircuitId: 'T_DN_APP',
+    haltRemainingSec: 0,
+    doesStopAtStation: true,
+  });
+
+  // 3. Opposing UP Vande Bharat approaching East Home for crossing
+  registerTrain({
+    id: 'ai-20834',
+    trainNumber: '20834',
+    name: 'Visakhapatnam – Secunderabad Vande Bharat',
+    category: 'Vande Bharat',
+    priority: 1,
+    locoId: 'VB-TRAIN18',
+    routeId: route.id,
+    originCode: 'VSKP',
+    originName: 'Visakhapatnam Jn',
+    destinationCode: 'SC',
+    destinationName: 'Secunderabad Jn',
+    scheduledArrival: '17:24',
+    scheduledDeparture: '17:26',
+    isVerifiedRealData: true,
+    direction: 'UP',
+    distanceKm: clampKm(stKm + 2.15),
+    speedKmh: 112,
+    targetSpeedKmh: 125,
+    maxSpeedKmh: 130,
+    lane: 'UP_MAIN',
+    lengthMeters: 240,
+    status: 'RUNNING',
+    delayMin: 0,
+    nextStationCode: stationTier.stationCode,
+    assignedPlatform: 'PF-2',
+    currentAspect: 'GREEN',
+    currentSignalId: 'S2',
+    currentCircuitId: 'T_DN_DEP',
+    haltRemainingSec: 0,
+    doesStopAtStation: true,
+  });
+
+  // 4. Featured Express (ensuring no duplicate with 20833)
+  const featNum = featuredTrainNumber && !usedNumbers.has(featuredTrainNumber) ? featuredTrainNumber : '12727';
+  const refFeat = TRAINS.find((t) => t.number === featNum);
+  registerTrain({
+    id: `ai-${featNum}`,
+    trainNumber: featNum,
+    name: refFeat?.name || 'Godavari Superfast Express',
+    category: refFeat?.category || 'Superfast',
+    priority: refFeat?.priority || 2,
+    locoId: refFeat?.defaultLocoId || 'WAP-7',
+    routeId: route.id,
+    originCode: refFeat?.originCode || 'SC',
+    originName: stationLabel(refFeat?.originCode || 'SC'),
+    destinationCode: refFeat?.destinationCode || 'BZA',
+    destinationName: stationLabel(refFeat?.destinationCode || 'BZA'),
+    scheduledArrival: '17:31',
+    scheduledDeparture: '17:36',
+    isVerifiedRealData: true,
+    direction: 'DOWN',
+    distanceKm: clampKm(stKm - 9.2),
+    speedKmh: 108,
+    targetSpeedKmh: 118,
+    maxSpeedKmh: refFeat?.maxPermittedSpeedKmh || 130,
+    lane: 'DOWN_MAIN',
+    lengthMeters: 310,
+    status: 'RUNNING',
+    delayMin: 0,
+    nextStationCode: stationTier.stationCode,
+    assignedPlatform: 'PF-3',
+    currentAspect: 'GREEN',
+    currentSignalId: 'S1',
+    haltRemainingSec: 0,
+    doesStopAtStation: true,
+  });
+
+  // 5. Up Commuter MEMU approaching from East
+  registerTrain({
+    id: 'ai-67262',
+    trainNumber: '67262',
+    name: 'Kazipet – Secunderabad MEMU',
+    category: 'MEMU',
+    priority: 4,
+    locoId: 'MEMU-3P',
+    routeId: route.id,
+    originCode: 'KZJ',
+    originName: 'Kazipet Jn',
+    destinationCode: 'SC',
+    destinationName: 'Secunderabad Jn',
+    scheduledArrival: '17:29',
+    scheduledDeparture: '17:34',
+    isVerifiedRealData: true,
+    direction: 'UP',
+    distanceKm: clampKm(stKm + 6.4),
+    speedKmh: 76,
+    targetSpeedKmh: 90,
+    maxSpeedKmh: 100,
+    lane: 'UP_MAIN',
+    lengthMeters: 170,
+    status: 'RUNNING',
+    delayMin: 4,
+    nextStationCode: stationTier.stationCode,
+    assignedPlatform: 'PF-1',
+    currentAspect: 'DOUBLE_YELLOW',
+    currentSignalId: 'S2',
+    haltRemainingSec: 0,
+    doesStopAtStation: true,
+  });
+
+  // Background 24-hour railway traffic across the entire corridor — 100% unique numbers
   const bgTemplates: Array<{
     num: string;
     name: string;
     cat: WorldTrainState['category'];
     prio: 1 | 2 | 3 | 4 | 5;
     loco: string;
+    orig: string;
+    dest: string;
+    real: boolean;
     dir: 'DOWN' | 'UP';
     frac: number;
     spd: number;
   }> = [
-    { num: '12760', name: 'Charminar Express', cat: 'Superfast', prio: 2, loco: 'WAP-4', dir: 'DOWN', frac: 0.12, spd: 108 },
-    { num: '12759', name: 'Charminar Express (UP)', cat: 'Superfast', prio: 2, loco: 'WAP-4', dir: 'UP', frac: 0.24, spd: 112 },
-    { num: '57130', name: 'Hyderabad–Vijayawada Passenger', cat: 'Passenger', prio: 4, loco: 'WDM-3A', dir: 'DOWN', frac: 0.31, spd: 68 },
-    { num: '12806', name: 'Janmabhoomi Express', cat: 'Superfast', prio: 2, loco: 'WAP-7', dir: 'DOWN', frac: 0.44, spd: 116 },
-    { num: '12805', name: 'Janmabhoomi Express (UP)', cat: 'Superfast', prio: 2, loco: 'WAP-7', dir: 'UP', frac: 0.51, spd: 114 },
-    { num: 'BOXN-72', name: 'Ramagundam Iron Ore Freight', cat: 'Freight', prio: 5, loco: 'WAG-9', dir: 'DOWN', frac: 0.58, spd: 55 },
-    { num: '17201', name: 'Golconda Express', cat: 'Mail/Express', prio: 3, loco: 'WDP-4D', dir: 'DOWN', frac: 0.65, spd: 96 },
-    { num: '17202', name: 'Golconda Express (UP)', cat: 'Mail/Express', prio: 3, loco: 'WDP-4D', dir: 'UP', frac: 0.72, spd: 98 },
-    { num: 'BCNA-18', name: 'Nalgonda Cement Freight', cat: 'Freight', prio: 5, loco: 'WDG-4G', dir: 'UP', frac: 0.79, spd: 52 },
-    { num: '12714', name: 'Satavahana Express', cat: 'Superfast', prio: 2, loco: 'WAP-7', dir: 'DOWN', frac: 0.86, spd: 118 },
-    { num: '12713', name: 'Satavahana Express (UP)', cat: 'Superfast', prio: 2, loco: 'WAP-7', dir: 'UP', frac: 0.91, spd: 115 },
-    { num: 'MEMU-41', name: 'Vijayawada–Khammam MEMU', cat: 'MEMU', prio: 4, loco: 'MEMU-3P', dir: 'UP', frac: 0.47, spd: 82 },
-    { num: '12748', name: 'Palnad Express', cat: 'Mail/Express', prio: 3, loco: 'WAP-4', dir: 'DOWN', frac: 0.19, spd: 95 },
-    { num: 'BOXN-91', name: 'Singareni Coal Rake', cat: 'Freight', prio: 5, loco: 'WAG-12B', dir: 'UP', frac: 0.61, spd: 60 },
-    { num: '12738', name: 'Goutami Superfast', cat: 'Superfast', prio: 2, loco: 'WAP-7', dir: 'DOWN', frac: 0.75, spd: 118 },
-    { num: '12737', name: 'Goutami Superfast (UP)', cat: 'Superfast', prio: 2, loco: 'WAP-7', dir: 'UP', frac: 0.37, spd: 115 },
-    { num: '07405', name: 'Parcel Express Special', cat: 'Mail/Express', prio: 3, loco: 'WAP-4', dir: 'DOWN', frac: 0.95, spd: 92 },
+    { num: '12760', name: 'Charminar Superfast Express', cat: 'Superfast', prio: 2, loco: 'WAP-4', orig: 'SC', dest: 'MAS', real: true, dir: 'DOWN', frac: 0.11, spd: 108 },
+    { num: '12759', name: 'Charminar Superfast Express (UP)', cat: 'Superfast', prio: 2, loco: 'WAP-4', orig: 'MAS', dest: 'SC', real: true, dir: 'UP', frac: 0.24, spd: 112 },
+    { num: '57130', name: 'Hyderabad – Vijayawada Passenger', cat: 'Passenger', prio: 4, loco: 'WDM-3A', orig: 'HYB', dest: 'BZA', real: true, dir: 'DOWN', frac: 0.31, spd: 68 },
+    { num: '12806', name: 'Janmabhoomi Express', cat: 'Superfast', prio: 2, loco: 'WAP-7', orig: 'SC', dest: 'VSKP', real: true, dir: 'DOWN', frac: 0.44, spd: 116 },
+    { num: '12805', name: 'Janmabhoomi Express (UP)', cat: 'Superfast', prio: 2, loco: 'WAP-7', orig: 'VSKP', dest: 'SC', real: true, dir: 'UP', frac: 0.51, spd: 114 },
+    { num: 'BOXN-72', name: 'Ramagundam Iron Ore Freight (Sim)', cat: 'Freight', prio: 5, loco: 'WAG-9', orig: 'KZJ', dest: 'BZA', real: false, dir: 'DOWN', frac: 0.58, spd: 55 },
+    { num: '17201', name: 'Golconda Express', cat: 'Mail/Express', prio: 3, loco: 'WDP-4D', orig: 'GNT', dest: 'SC', real: true, dir: 'UP', frac: 0.72, spd: 98 },
+    { num: '17202', name: 'Golconda Express (DOWN)', cat: 'Mail/Express', prio: 3, loco: 'WDP-4D', orig: 'SC', dest: 'GNT', real: true, dir: 'DOWN', frac: 0.65, spd: 96 },
+    { num: 'BCNA-18', name: 'Nalgonda Cement Freight (Sim)', cat: 'Freight', prio: 5, loco: 'WDG-4G', orig: 'BZA', dest: 'SC', real: false, dir: 'UP', frac: 0.79, spd: 52 },
+    { num: '12714', name: 'Satavahana Superfast Express', cat: 'Superfast', prio: 2, loco: 'WAP-7', orig: 'SC', dest: 'BZA', real: true, dir: 'DOWN', frac: 0.86, spd: 118 },
+    { num: '12713', name: 'Satavahana Superfast Express (UP)', cat: 'Superfast', prio: 2, loco: 'WAP-7', orig: 'BZA', dest: 'SC', real: true, dir: 'UP', frac: 0.91, spd: 115 },
+    { num: '77675', name: 'Kazipet – Secunderabad DEMU', cat: 'DEMU', prio: 4, loco: 'DEMU-DPC', orig: 'KZJ', dest: 'SC', real: true, dir: 'UP', frac: 0.47, spd: 82 },
+    { num: '12748', name: 'Palnad Express', cat: 'Mail/Express', prio: 3, loco: 'WDM-2', orig: 'GNT', dest: 'SC', real: true, dir: 'DOWN', frac: 0.19, spd: 95 },
+    { num: 'BOXN-91', name: 'Singareni Coal Rake (Sim)', cat: 'Freight', prio: 5, loco: 'WAG-7', orig: 'KZJ', dest: 'SC', real: false, dir: 'UP', frac: 0.61, spd: 60 },
+    { num: '12738', name: 'Goutami Superfast Express', cat: 'Superfast', prio: 2, loco: 'WAP-7', orig: 'SC', dest: 'RJY', real: true, dir: 'DOWN', frac: 0.75, spd: 118 },
+    { num: '12737', name: 'Goutami Superfast Express (UP)', cat: 'Superfast', prio: 2, loco: 'WAP-7', orig: 'RJY', dest: 'SC', real: true, dir: 'UP', frac: 0.37, spd: 115 },
+    { num: '07405', name: 'Secunderabad Parcel Special (Sim)', cat: 'Mail/Express', prio: 3, loco: 'WAG-5', orig: 'SC', dest: 'BZA', real: false, dir: 'DOWN', frac: 0.95, spd: 92 },
   ];
 
-  for (const bg of bgTemplates) {
-    if (bg.num === playerTrainNumber) continue;
-    const km = Number((total * bg.frac).toFixed(1));
-    const st = route.stations.find((s) => (bg.dir === 'DOWN' ? s.km > km : s.km < km)) || route.stations[0];
-    seedTrains.push({
+  bgTemplates.forEach((bg, idx) => {
+    let km = Number((total * bg.frac).toFixed(1));
+    if (Math.abs(km - stKm) < 11) {
+      km = clampKm(bg.dir === 'DOWN' ? stKm - 14 - (idx % 6) : stKm + 14 + (idx % 6));
+    }
+    const st =
+      route.stations.find((s) => (bg.dir === 'DOWN' ? s.km > km : s.km < km)) || route.stations[0];
+    const times = buildScheduleTimes(17 * 60 + 25 + idx * 7, bg.prio <= 2 ? 2 : 5);
+    registerTrain({
       id: `ai-${bg.num}`,
       trainNumber: bg.num,
       name: bg.name,
@@ -202,6 +383,13 @@ export function createInitialWorldState(
       priority: bg.prio,
       locoId: bg.loco,
       routeId: route.id,
+      originCode: bg.orig,
+      originName: stationLabel(bg.orig),
+      destinationCode: bg.dest,
+      destinationName: stationLabel(bg.dest),
+      scheduledArrival: times.arr,
+      scheduledDeparture: times.dep,
+      isVerifiedRealData: bg.real,
       direction: bg.dir,
       distanceKm: km,
       speedKmh: bg.spd,
@@ -215,24 +403,53 @@ export function createInitialWorldState(
       assignedPlatform: bg.dir === 'DOWN' ? 'PF-3' : 'PF-2',
       currentAspect: 'GREEN',
       haltRemainingSec: 0,
+      doesStopAtStation: true,
     });
-  }
+  });
 
-  const circuits = INITIAL_KZJ_CIRCUITS.map((c) => ({ ...c }));
+  const circuits = INITIAL_KZJ_CIRCUITS.map((c) => {
+    if (scenario?.initialBlockedCircuitId === c.id) {
+      return {
+        ...c,
+        blockedForMaintenance: true,
+        blockReason: 'Monsoon Waterlogging & Engineering Block',
+      };
+    }
+    return { ...c };
+  });
+
+  const signals = INITIAL_KZJ_SIGNALS.map((s) => {
+    if (scenario?.initialFaultSignalId === s.id) {
+      return {
+        ...s,
+        faulted: true,
+        faultReason: 'Aspect Relay / Lamp Filament Failure — Dispatch S&T or authorize Calling-On.',
+      };
+    }
+    return { ...s };
+  });
+
   const interlocking: InterlockingRoomState = {
     stationCode: stationTier.stationCode,
     stationName: stationTier.stationName,
     divisionCode: route.id,
     tierLevel: stationTier.tierLevel,
+    signallingSystem,
     circuits,
-    points: INITIAL_KZJ_POINTS.map((p) => ({ ...p })),
-    signals: INITIAL_KZJ_SIGNALS.map((s) => ({ ...s })),
+    points: INITIAL_KZJ_POINTS.map((p) => ({ ...p, detectionVerified: true })),
+    signals,
     trains: [],
-    lastInterlockEvent: `${stationTier.stationName} (${stationTier.stationCode}) EI Console ready. Fail-safe route locking active.`,
+    lastInterlockEvent: `${stationTier.stationName} (${stationTier.stationCode}) Control Room active. ${seedTrains.length} unique AI trains active.`,
+    safetyScore: 100,
+    punctualityScore: 100,
+    trainsHandled: 0,
+    overtakesCompleted: 0,
+    crossingsManaged: 0,
+    safetyViolations: 0,
   };
 
   return {
-    simClockSeconds: 17 * 3600 + 20 * 60, // 17:20 IST
+    simClockSeconds: 17 * 3600 + 20 * 60,
     timeScale: 1,
     paused: false,
     trains: seedTrains,
@@ -243,13 +460,32 @@ export function createInitialWorldState(
         id: 'init-ctrl',
         timestamp: '17:20:00',
         channel: 'CH-3 Section Control',
-        sender: 'SC SECTION CONTROL',
-        role: 'AI_SYSTEM',
-        text: `All stations on ${route.name}: 24h live schedule running. Give priority to Rajdhani & Vande Bharat over freight rakes.`,
+        sender: 'SECTION CONTROL',
+        role: 'CONTROL_ROOM',
+        text: `Control to SM ${stationTier.stationCode}: BOXN-59 Coal Freight is approaching ahead of 20833 Vande Bharat. Hold freight on PF-4 Loop so 20833 overtakes on Main Line PF-3, over.`,
         priority: 'NORMAL',
+        trainNumber: 'BOXN-59',
+        trainName: 'Thermal Coal Freight (Sim)',
+        callerIdentity: 'Section Controller (SCR)',
+        locationLabel: 'Section Control Desk',
+        directionLabel: 'DOWN',
+        purpose: 'Priority Overtake Briefing',
+        voiceSeed: 0,
       },
     ],
-    overtakeLog: ['World traffic engine active with 22 simultaneous scheduled services.'],
+    overtakeLog: [
+      `${stationTier.stationName} (${stationTier.stationCode}) shift initialized (${signallingSystem === 'ABSOLUTE_BLOCK' ? 'Absolute Block' : '4-Aspect MACL'}).`,
+    ],
+    activityLog: [
+      {
+        id: 'act-init',
+        timestamp: '17:20:00',
+        category: 'TRAIN',
+        text: `Shift started at ${stationTier.stationName} (${stationTier.stationCode}). ${seedTrains.length} uniquely numbered AI trains active.`,
+      },
+    ],
+    recentAnnouncements: [],
+    recentHornTrigger: false,
   };
 }
 
@@ -257,11 +493,8 @@ export function stepWorldTraffic(
   world: WorldSimulationState,
   dt: number,
   route: RouteData,
-  playerKm: number,
-  playerSpeedKmh: number,
-  playerTrainNumber: string,
-  playerIsStationMaster: boolean,
-  stationKm: number
+  stationKm: number,
+  platformAllocations: Record<string, string>
 ): WorldSimulationState {
   if (world.paused) return world;
 
@@ -269,116 +502,336 @@ export function stepWorldTraffic(
   const nextClock = (world.simClockSeconds + simDt) % 86400;
   const clockStr = formatRailwayClock(nextClock);
   const newOvertakeLog = [...world.overtakeLog];
+  const newActivityLog = [...world.activityLog];
   const newRadio = [...world.radioFeed];
+  const announcements: WorldSimulationState['recentAnnouncements'] = [];
+  let hornTriggered = false;
 
-  const pushEvent = (msg: string, radioSender?: string, radioText?: string) => {
+  let nextInterlocking: InterlockingRoomState = {
+    ...world.interlocking,
+    circuits: world.interlocking.circuits.map((c) => ({ ...c, occupiedBy: null as string | null })),
+    signals: world.interlocking.signals.map((s) => ({ ...s })),
+    points: world.interlocking.points.map((p) => ({ ...p })),
+  };
+
+  const pushActivity = (
+    category: ActivityLogEntry['category'],
+    text: string,
+    trainNumber?: string
+  ) => {
+    if (newActivityLog[newActivityLog.length - 1]?.text === text) return;
+    newActivityLog.push({
+      id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: clockStr,
+      category,
+      text,
+      trainNumber,
+    });
+    if (newActivityLog.length > 50) newActivityLog.shift();
+  };
+
+  const pushEvent = (
+    msg: string,
+    category: ActivityLogEntry['category'],
+    train?: WorldTrainState,
+    radioSender?: string,
+    radioRole?: RadioMessage['role'],
+    radioText?: string,
+    channel: RadioMessage['channel'] = 'CH-2 Loco Pilot VHF',
+    purpose?: string
+  ) => {
     if (newOvertakeLog[newOvertakeLog.length - 1] !== msg) {
       newOvertakeLog.push(msg);
-      if (newOvertakeLog.length > 18) newOvertakeLog.shift();
+      if (newOvertakeLog.length > 25) newOvertakeLog.shift();
     }
+    pushActivity(category, msg, train?.trainNumber);
     if (radioSender && radioText) {
       newRadio.push({
         id: `ai-rad-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         timestamp: clockStr,
-        channel: 'CH-2 Station Master',
+        channel,
         sender: radioSender,
-        role: 'AI_SYSTEM',
+        role: radioRole || 'AI_SYSTEM',
         text: radioText,
         priority: 'NORMAL',
+        trainNumber: train?.trainNumber,
+        trainName: train?.name,
+        callerIdentity: radioSender,
+        locationLabel: train
+          ? Math.abs(train.distanceKm - stationKm) < 0.25
+            ? `${nextInterlocking.stationName} (${train.assignedPlatform})`
+            : `Approaching ${nextInterlocking.stationName} (${Math.abs(train.distanceKm - stationKm).toFixed(1)} km)`
+          : nextInterlocking.stationName,
+        directionLabel: train?.direction,
+        purpose: purpose || 'Operational Update',
+        voiceSeed: train?.voiceSeed ?? 0,
       });
-      if (newRadio.length > 32) newRadio.shift();
+      if (newRadio.length > 80) newRadio.shift();
     }
   };
 
-  // Update each train physically along the shared corridor
   const updatedTrains = world.trains.map((t) => ({ ...t }));
 
   for (const train of updatedTrains) {
-    if (train.isPlayerTrain && train.trainNumber === playerTrainNumber) {
-      train.distanceKm = playerKm;
-      train.speedKmh = Math.round(playerSpeedKmh);
-      train.status = playerSpeedKmh < 2 ? 'STATION_HALT' : 'RUNNING';
-      continue;
-    }
+    const relKm = train.distanceKm - stationKm;
+    const isDown = train.direction === 'DOWN';
+    const approachingZone = isDown ? relKm < -0.25 && relKm > -2.5 : relKm > 0.25 && relKm < 2.5;
+    const insidePlatformZone = Math.abs(relKm) <= 0.14;
 
-    // Check Station Halt countdown
+    // 1. Platform Halt Countdown at player's station
     if (train.haltRemainingSec > 0) {
       train.haltRemainingSec = Math.max(0, train.haltRemainingSec - simDt);
       train.speedKmh = 0;
       if (train.haltRemainingSec === 0) {
-        train.status = 'RUNNING';
-        train.lane = train.direction === 'DOWN' ? 'DOWN_MAIN' : 'UP_MAIN';
+        train.guardReadyForDeparture = true;
       }
+      if (insidePlatformZone) {
+        const pf = platformAllocations[train.id] || train.assignedPlatform;
+        const starterId =
+          pf === 'PF-1' ? 'S6' : pf === 'PF-2' ? 'S5' : pf === 'PF-4' ? 'S4' : 'S3';
+        train.currentSignalId = starterId;
+        const starterSig = nextInterlocking.signals.find((s) => s.id === starterId);
+        if (train.haltRemainingSec === 0 && starterSig && starterSig.aspect !== 'RED') {
+          train.status = 'RUNNING';
+          train.currentAspect = starterSig.aspect;
+          train.currentRouteId = starterSig.activeRouteId;
+          hornTriggered = true;
+          announcements.push({
+            trainNumber: train.trainNumber,
+            trainName: train.name,
+            platform: pf,
+            kind: 'DEPARTURE',
+          });
+          if (!train.handledByStation) {
+            train.handledByStation = true;
+            nextInterlocking.trainsHandled += 1;
+            if (train.delayMin === 0) {
+              nextInterlocking.punctualityScore = Math.min(100, nextInterlocking.punctualityScore + 1);
+            }
+          }
+          pushEvent(
+            `${train.trainNumber} (${train.name}) departing ${pf} on ${starterSig.name} (${starterSig.aspect}).`,
+            'PLATFORM',
+            train,
+            `${train.guardName} (${train.trainNumber})`,
+            'GUARD',
+            `Guard ${train.trainNumber} (${train.name}) to SM ${nextInterlocking.stationCode}: Starter ${starterSig.name} cleared (${starterSig.aspect}), All-Right signal shown, departing ${pf}, over.`,
+            'CH-1 Platform-Guard',
+            'Departure Clearance'
+          );
+        } else if (train.haltRemainingSec === 0) {
+          train.status = 'SIGNAL_WAIT';
+          train.currentAspect = 'RED';
+        }
+        continue;
+      } else {
+        if (train.haltRemainingSec === 0) {
+          train.status = 'RUNNING';
+          train.lane = isDown ? 'DOWN_MAIN' : 'UP_MAIN';
+        }
+        continue;
+      }
+    }
+
+    // 2. Arriving at Platform Center -> Halt & Announce
+    if (insidePlatformZone && !train.announcedAtStation && train.doesStopAtStation !== false) {
+      train.announcedAtStation = true;
+      train.speedKmh = 0;
+      train.haltRemainingSec = train.category === 'Freight' ? 16 : 12;
+      train.guardReadyForDeparture = false;
+      const isLoop = train.lane === 'DOWN_LOOP' || train.lane === 'UP_LOOP';
+      train.status = isLoop ? 'LOOP_HOLD_OVERTAKE' : 'STATION_HALT';
+      const pf = platformAllocations[train.id] || train.assignedPlatform || (isDown ? 'PF-3' : 'PF-2');
+      train.assignedPlatform = pf;
+      train.currentSignalId = pf === 'PF-1' ? 'S6' : pf === 'PF-2' ? 'S5' : pf === 'PF-4' ? 'S4' : 'S3';
+      announcements.push({
+        trainNumber: train.trainNumber,
+        trainName: train.name,
+        platform: pf,
+        kind: 'ARRIVAL',
+      });
+      hornTriggered = true;
+
+      // Auto-restore Home Signal to RED behind arriving train
+      const homeSigId = isDown ? 'S1' : 'S2';
+      const homeSig = nextInterlocking.signals.find((s) => s.id === homeSigId);
+      if (homeSig && (homeSig.aspect !== 'RED' || homeSig.callingOnActive)) {
+        const releasedRouteId = homeSig.activeRouteId;
+        homeSig.aspect = 'RED';
+        homeSig.activeRouteId = null;
+        homeSig.callingOnActive = false;
+        if (releasedRouteId) {
+          nextInterlocking.circuits.forEach((c) => {
+            if (c.lockedRouteId === releasedRouteId) c.lockedRouteId = null;
+          });
+          nextInterlocking.points.forEach((p) => {
+            if (p.lockedByRouteId === releasedRouteId) p.lockedByRouteId = null;
+          });
+        }
+      }
+      train.currentRouteId = null;
+
+      pushEvent(
+        `${train.trainNumber} (${train.name}) arrived safely on ${pf}.`,
+        'PLATFORM',
+        train,
+        `${train.locoPilotName} (${train.trainNumber})`,
+        'LOCO_PILOT',
+        `LP ${train.trainNumber} (${train.name}) to SM ${nextInterlocking.stationCode}: Halted within ${pf} berth. Awaiting departure starter, over.`,
+        'CH-2 Loco Pilot VHF',
+        'Arrival Confirmation'
+      );
       continue;
     }
 
-    // Check if there is a higher-priority train close behind on the SAME line -> enter loop line at next station!
-    const fastBehind = updatedTrains.find(
-      (other) =>
-        other.id !== train.id &&
-        other.direction === train.direction &&
-        other.lane === train.lane &&
-        other.priority < train.priority &&
-        (train.direction === 'DOWN'
-          ? train.distanceKm - other.distanceKm > 0.2 && train.distanceKm - other.distanceKm < 4.5
-          : other.distanceKm - train.distanceKm > 0.2 && other.distanceKm - train.distanceKm < 4.5)
-    );
+    if (Math.abs(relKm) > 4.5) {
+      train.announcedAtStation = false;
+      train.guardReadyForDeparture = false;
+      train.requestedEntryCall = false;
+      train.handledByStation = false;
+    }
 
-    const nearLoopStation = route.stations.find(
-      (s) => s.hasLoopLine && Math.abs(s.km - train.distanceKm) < 0.45
-    );
-
-    if (fastBehind && nearLoopStation) {
-      const targetLoop = train.direction === 'DOWN' ? 'DOWN_LOOP' : 'UP_LOOP';
-      if (train.lane !== targetLoop) {
-        train.lane = targetLoop;
-        train.status = 'LOOP_HOLD_OVERTAKE';
-        train.speedKmh = 0;
-        train.haltRemainingSec = 22;
-        train.overtakenBy = fastBehind.trainNumber;
-        pushEvent(
-          `${nearLoopStation.code}: ${train.trainNumber} looped into ${targetLoop} for ${fastBehind.trainNumber} overtake`,
-          `SM ${nearLoopStation.code}`,
-          `${train.trainNumber} held on ${targetLoop} at ${nearLoopStation.name}. Clearing Main Line for ${fastBehind.trainNumber}, over.`
-        );
-        continue;
+    // Auto-release Starter Signal once train clears departure advance block
+    if (
+      (isDown && relKm > 0.9 && relKm < 1.8) ||
+      (!isDown && relKm < -0.9 && relKm > -1.8)
+    ) {
+      const pf = train.assignedPlatform;
+      const starterId =
+        pf === 'PF-1' ? 'S6' : pf === 'PF-2' ? 'S5' : pf === 'PF-4' ? 'S4' : 'S3';
+      const stSig = nextInterlocking.signals.find((s) => s.id === starterId);
+      if (stSig && stSig.aspect !== 'RED') {
+        const relRoute = stSig.activeRouteId;
+        stSig.aspect = 'RED';
+        stSig.activeRouteId = null;
+        if (relRoute) {
+          nextInterlocking.circuits.forEach((c) => {
+            if (c.lockedRouteId === relRoute) c.lockedRouteId = null;
+          });
+          nextInterlocking.points.forEach((p) => {
+            if (p.lockedByRouteId === relRoute) p.lockedByRouteId = null;
+          });
+        }
+        train.lane = isDown ? 'DOWN_MAIN' : 'UP_MAIN';
+        train.currentRouteId = null;
       }
     }
 
-    // If player is Station Master and train is entering the active station zone, obey EI signals!
-    if (playerIsStationMaster && Math.abs(train.distanceKm - stationKm) < 2.0) {
-      const homeSigId = train.direction === 'DOWN' ? 'S1' : 'S2';
-      const homeSig = world.interlocking.signals.find((s) => s.id === homeSigId);
-      if (
-        homeSig &&
-        homeSig.aspect === 'RED' &&
-        ((train.direction === 'DOWN' && train.distanceKm < stationKm - 0.35) ||
-          (train.direction === 'UP' && train.distanceKm > stationKm + 0.35))
-      ) {
-        train.speedKmh = Math.max(0, train.speedKmh - 25 * simDt);
-        train.status = 'SIGNAL_WAIT';
-        train.currentAspect = 'RED';
-        continue;
+    // 3. Enforce Station Master Home Signal (S1 Down / S2 Up) on Approach
+    let maxAllowed = train.maxSpeedKmh;
+    let aspect: SignalAspect = 'GREEN';
+
+    if (approachingZone) {
+      const homeSigId = isDown ? 'S1' : 'S2';
+      train.currentSignalId = homeSigId;
+      const homeSig = nextInterlocking.signals.find((s) => s.id === homeSigId);
+      const distToHomeKm = Math.abs(relKm) - 0.35;
+
+      if (homeSig && homeSig.aspect === 'RED' && !homeSig.callingOnActive) {
+        if (!train.requestedEntryCall && distToHomeKm < 1.35) {
+          train.requestedEntryCall = true;
+          const prefPf = platformAllocations[train.id] || train.assignedPlatform;
+          pushEvent(
+            `${train.trainNumber} requesting ${homeSig.name} entry for ${prefPf}.`,
+            'SIGNAL',
+            train,
+            `${train.locoPilotName} (${train.trainNumber})`,
+            'LOCO_PILOT',
+            `LP ${train.trainNumber} (${train.name}) calling SM ${nextInterlocking.stationCode}: Approaching ${homeSig.name}, aspect is RED. Requesting route and platform clearance into ${prefPf}, over.`,
+            'CH-2 Loco Pilot VHF',
+            'Home Entry Clearance Request'
+          );
+        }
+        if (distToHomeKm <= 0.18) {
+          maxAllowed = 0;
+          aspect = 'RED';
+          train.status = 'SIGNAL_WAIT';
+        } else if (distToHomeKm <= 0.8) {
+          maxAllowed = Math.min(maxAllowed, 32);
+          aspect = 'YELLOW';
+        }
+      } else if (homeSig && (homeSig.aspect !== 'RED' || homeSig.callingOnActive)) {
+        const activeRoute = KZJ_ROUTES.find((r) => r.id === homeSig.activeRouteId);
+        train.currentRouteId = homeSig.activeRouteId;
+        if (activeRoute?.platform) {
+          train.assignedPlatform = activeRoute.platform;
+          train.lane =
+            activeRoute.platform === 'PF-4'
+              ? 'DOWN_LOOP'
+              : activeRoute.platform === 'PF-1'
+              ? 'UP_LOOP'
+              : isDown
+              ? 'DOWN_MAIN'
+              : 'UP_MAIN';
+        } else if (homeSig.callingOnActive) {
+          const allocPf = platformAllocations[train.id] || train.assignedPlatform;
+          train.assignedPlatform = allocPf;
+          train.lane =
+            allocPf === 'PF-4'
+              ? 'DOWN_LOOP'
+              : allocPf === 'PF-1'
+              ? 'UP_LOOP'
+              : isDown
+              ? 'DOWN_MAIN'
+              : 'UP_MAIN';
+        }
+
+        if (homeSig.callingOnActive) {
+          maxAllowed = Math.min(maxAllowed, 15);
+          aspect = 'CALLING_ON';
+        } else if (train.lane === 'DOWN_LOOP' || train.lane === 'UP_LOOP') {
+          maxAllowed = Math.min(maxAllowed, 30);
+          aspect = 'YELLOW';
+        } else {
+          maxAllowed = Math.min(maxAllowed, 65);
+          aspect = homeSig.aspect;
+        }
       }
     }
 
-    // Check train directly ahead on SAME lane & direction (Never allow passing through!)
+    // 4. Distant Background Station Loop Overtake
+    if (Math.abs(relKm) > 4.0) {
+      const fastBehind = updatedTrains.find(
+        (other) =>
+          other.id !== train.id &&
+          other.direction === train.direction &&
+          other.lane === train.lane &&
+          other.priority < train.priority &&
+          (isDown
+            ? train.distanceKm - other.distanceKm > 0.25 && train.distanceKm - other.distanceKm < 4.5
+            : other.distanceKm - train.distanceKm > 0.25 && other.distanceKm - train.distanceKm < 4.5)
+      );
+      const nearLoopStation = route.stations.find(
+        (s) =>
+          s.hasLoopLine &&
+          Math.abs(s.km - stationKm) > 4.0 &&
+          Math.abs(s.km - train.distanceKm) < 0.45
+      );
+      if (fastBehind && nearLoopStation) {
+        const targetLoop = isDown ? 'DOWN_LOOP' : 'UP_LOOP';
+        if (train.lane !== targetLoop) {
+          train.lane = targetLoop;
+          train.status = 'LOOP_HOLD_OVERTAKE';
+          train.speedKmh = 0;
+          train.haltRemainingSec = 18;
+          train.overtakenBy = fastBehind.trainNumber;
+          continue;
+        }
+      }
+    }
+
+    // 5. Safe Headway Separation on Same Track
     const trainAhead = updatedTrains
       .filter(
         (other) =>
           other.id !== train.id &&
           other.direction === train.direction &&
           other.lane === train.lane &&
-          (train.direction === 'DOWN'
-            ? other.distanceKm > train.distanceKm
-            : other.distanceKm < train.distanceKm)
+          (isDown ? other.distanceKm > train.distanceKm : other.distanceKm < train.distanceKm)
       )
-      .sort((a, b) =>
-        Math.abs(a.distanceKm - train.distanceKm) - Math.abs(b.distanceKm - train.distanceKm)
+      .sort(
+        (a, b) => Math.abs(a.distanceKm - train.distanceKm) - Math.abs(b.distanceKm - train.distanceKm)
       )[0];
-
-    let maxAllowed = train.maxSpeedKmh;
-    let aspect: SignalAspect = 'GREEN';
 
     if (trainAhead) {
       const gapKm = Math.abs(trainAhead.distanceKm - train.distanceKm);
@@ -391,11 +844,11 @@ export function stepWorldTraffic(
         aspect = 'YELLOW';
       } else if (gapKm < 3.4) {
         maxAllowed = Math.min(maxAllowed, 75);
-        aspect = 'DOUBLE_YELLOW';
+        if (aspect === 'GREEN') aspect = 'DOUBLE_YELLOW';
       }
     }
 
-    // Single-line crossing block check
+    // 6. Single-line crossing block check
     const inSingleLine = route.features.find(
       (f) => f.type === 'SINGLE_LINE' && train.distanceKm >= f.kmStart && train.distanceKm <= f.kmEnd
     );
@@ -414,7 +867,7 @@ export function stepWorldTraffic(
       }
     }
 
-    // Maintenance Block speed caution
+    // 7. Maintenance Block speed caution
     const block = world.maintenanceBlocks.find(
       (b) =>
         b.active &&
@@ -428,12 +881,11 @@ export function stepWorldTraffic(
       train.status = 'DIVERTED';
     }
 
-    // Smooth AI acceleration / braking
     const desired = Math.min(train.targetSpeedKmh, maxAllowed);
     if (train.speedKmh < desired) {
-      train.speedKmh = Math.min(desired, train.speedKmh + 8 * simDt);
+      train.speedKmh = Math.min(desired, train.speedKmh + 10 * simDt);
     } else if (train.speedKmh > desired) {
-      train.speedKmh = Math.max(desired, train.speedKmh - 14 * simDt);
+      train.speedKmh = Math.max(desired, train.speedKmh - 18 * simDt);
     }
     train.currentAspect = aspect;
     if (maxAllowed > 0 && train.status === 'SIGNAL_WAIT') {
@@ -441,69 +893,117 @@ export function stepWorldTraffic(
     }
 
     const deltaKm = ((train.speedKmh / 3.6) * simDt) / 1000;
-    train.distanceKm += train.direction === 'DOWN' ? deltaKm : -deltaKm;
+    train.distanceKm += isDown ? deltaKm : -deltaKm;
 
-    // Loop around corridor endpoints smoothly for continuous 24h operation
     if (train.distanceKm > route.totalKm) train.distanceKm = 0.5;
     if (train.distanceKm < 0) train.distanceKm = route.totalKm - 0.5;
 
-    // Update next station label
-    const nextSt =
-      train.direction === 'DOWN'
-        ? route.stations.find((s) => s.km > train.distanceKm) || route.stations[route.stations.length - 1]
-        : [...route.stations].reverse().find((s) => s.km < train.distanceKm) || route.stations[0];
+    const nextSt = isDown
+      ? route.stations.find((s) => s.km > train.distanceKm) || route.stations[route.stations.length - 1]
+      : [...route.stations].reverse().find((s) => s.km < train.distanceKm) || route.stations[0];
     train.nextStationCode = nextSt.code;
+  }
+
+  // Detect Station Master Overtakes & Crossings
+  const dnMainTrain = updatedTrains.find(
+    (t) => t.direction === 'DOWN' && t.lane === 'DOWN_MAIN' && Math.abs(t.distanceKm - stationKm) < 0.35 && t.speedKmh > 10
+  );
+  const dnLoopHeld = updatedTrains.find(
+    (t) => t.direction === 'DOWN' && t.lane === 'DOWN_LOOP' && Math.abs(t.distanceKm - stationKm) < 0.35 && t.speedKmh < 3
+  );
+  if (dnMainTrain && dnLoopHeld && dnLoopHeld.overtakenBy !== dnMainTrain.trainNumber) {
+    dnLoopHeld.overtakenBy = dnMainTrain.trainNumber;
+    nextInterlocking.overtakesCompleted += 1;
+    pushEvent(
+      `OVERTAKE COMPLETED: ${dnMainTrain.trainNumber} overtook ${dnLoopHeld.trainNumber} on PF-3 while loop PF-4 held.`,
+      'TRAIN',
+      dnMainTrain,
+      'SECTION CONTROL',
+      'CONTROL_ROOM',
+      `Control to SM ${nextInterlocking.stationCode}: Loop overtake complete — ${dnMainTrain.trainNumber} cleared ahead of ${dnLoopHeld.trainNumber}. Release ${dnLoopHeld.trainNumber} via Starter S-4 when ready, over.`,
+      'CH-3 Section Control',
+      'Overtake Confirmation'
+    );
+  }
+
+  const upMainTrain = updatedTrains.find(
+    (t) => t.direction === 'UP' && t.lane === 'UP_MAIN' && Math.abs(t.distanceKm - stationKm) < 0.35
+  );
+  if (dnMainTrain && upMainTrain && !upMainTrain.overtakenBy) {
+    upMainTrain.overtakenBy = `X-${dnMainTrain.trainNumber}`;
+    nextInterlocking.crossingsManaged += 1;
+    pushEvent(
+      `SAFE CROSSING: ${dnMainTrain.trainNumber} (DOWN) & ${upMainTrain.trainNumber} (UP) crossed cleanly at ${nextInterlocking.stationCode}.`,
+      'TRAIN',
+      dnMainTrain
+    );
   }
 
   // Sync nearby trains onto Station Master Interlocking Track Circuits
   const stationTrains: StationTrafficTrain[] = [];
-  const nextCircuits = world.interlocking.circuits.map((c) => ({ ...c, occupiedBy: null as string | null }));
-
   for (const tr of updatedTrains) {
     const relKm = tr.distanceKm - stationKm;
     if (Math.abs(relKm) <= 3.5) {
       let tcId = tr.direction === 'DOWN' ? 'T_DN_APP' : 'T_UP_DEP';
-      let stStatus: StationTrafficTrain['status'] = 'APPROACHING';
+      let stStatus: StationTrafficTrain['status'] =
+        tr.status === 'SIGNAL_WAIT' ? 'WAITING_SIGNAL' : 'APPROACHING';
 
-      if (tr.lane === 'DOWN_LOOP') {
-        tcId = 'T_PF4';
-        stStatus = 'LOOP_OVERTAKE';
-      } else if (tr.lane === 'UP_LOOP') {
-        tcId = 'T_PF1';
-        stStatus = 'LOOP_OVERTAKE';
-      } else if (Math.abs(relKm) < 0.35) {
-        tcId = tr.direction === 'DOWN' ? 'T_PF3' : 'T_PF2';
-        stStatus = tr.speedKmh < 3 ? 'HALTED' : 'CLEARED';
-      } else if (tr.direction === 'DOWN' && relKm > 0.35) {
-        tcId = relKm < 1.0 ? 'T_THROAT_E' : 'T_DN_DEP';
+      if (Math.abs(relKm) < 0.25) {
+        if (tr.lane === 'DOWN_LOOP') {
+          tcId = 'T_PF4';
+          stStatus = tr.speedKmh < 3 ? 'LOOP_OVERTAKE' : 'CLEARED';
+        } else if (tr.lane === 'UP_LOOP') {
+          tcId = 'T_PF1';
+          stStatus = tr.speedKmh < 3 ? 'LOOP_OVERTAKE' : 'CLEARED';
+        } else {
+          tcId = tr.direction === 'DOWN' ? 'T_PF3' : 'T_PF2';
+          stStatus = tr.speedKmh < 3 ? 'HALTED' : 'CLEARED';
+        }
+      } else if (tr.direction === 'DOWN' && relKm >= 0.25) {
+        tcId = relKm < 0.9 ? 'T_THROAT_E' : 'T_DN_DEP';
         stStatus = 'DEPARTING';
-      } else if (tr.direction === 'UP' && relKm < -0.35) {
-        tcId = relKm > -1.0 ? 'T_THROAT_NW' : 'T_UP_APP';
+      } else if (tr.direction === 'UP' && relKm <= -0.25) {
+        tcId = relKm > -0.9 ? 'T_THROAT_NW' : 'T_UP_APP';
         stStatus = 'DEPARTING';
-      } else if (Math.abs(relKm) < 0.9) {
+      } else if (Math.abs(relKm) < 0.75) {
         tcId = tr.direction === 'DOWN' ? 'T_THROAT_W' : 'T_THROAT_NE';
       }
 
-      const circuit = nextCircuits.find((c) => c.id === tcId);
+      tr.currentCircuitId = tcId;
+      const circuit = nextInterlocking.circuits.find((c) => c.id === tcId);
       if (circuit && !circuit.occupiedBy) {
         circuit.occupiedBy = tr.trainNumber;
       }
 
+      const allocated = platformAllocations[tr.id] || tr.assignedPlatform;
       stationTrains.push({
         id: tr.id,
         trainNumber: tr.trainNumber,
         name: tr.name,
         category: tr.category,
+        locoId: tr.locoId,
         trackCircuitId: tcId,
         direction: tr.direction,
         speedKmh: Math.round(tr.speedKmh),
         status: stStatus,
-        assignedPlatform: tcId === 'T_PF4' ? 'PF-4' : tcId === 'T_PF1' ? 'PF-1' : tr.direction === 'DOWN' ? 'PF-3' : 'PF-2',
+        assignedPlatform:
+          tcId === 'T_PF4'
+            ? 'PF-4'
+            : tcId === 'T_PF1'
+            ? 'PF-1'
+            : tcId === 'T_PF3'
+            ? 'PF-3'
+            : tcId === 'T_PF2'
+            ? 'PF-2'
+            : allocated,
         delayMin: tr.delayMin,
         distanceKm: Number(tr.distanceKm.toFixed(2)),
         priority: tr.priority,
-        isPlayerTrain: tr.isPlayerTrain,
+        haltRemainingSec: tr.haltRemainingSec,
+        guardReady: tr.guardReadyForDeparture,
       });
+    } else {
+      tr.currentCircuitId = undefined;
     }
   }
 
@@ -512,80 +1012,135 @@ export function stepWorldTraffic(
     simClockSeconds: nextClock,
     trains: updatedTrains,
     interlocking: {
-      ...world.interlocking,
-      circuits: nextCircuits,
+      ...nextInterlocking,
       trains: stationTrains,
     },
     radioFeed: newRadio,
     overtakeLog: newOvertakeLog,
+    activityLog: newActivityLog,
+    recentAnnouncements: announcements,
+    recentHornTrigger: hornTriggered,
   };
 }
 
 export function applyInterlockingPointToggle(
   interlocking: InterlockingRoomState,
   pointId: string
-): InterlockingRoomState {
+): { interlocking: InterlockingRoomState; error?: string } {
   const pt = interlocking.points.find((p) => p.id === pointId);
-  if (!pt) return interlocking;
+  if (!pt) return { interlocking, error: 'Point ID not found.' };
   const dep = interlocking.circuits.find((c) => c.id === pt.dependentTrackId);
   if (pt.lockedByRouteId) {
+    const msg = `Cannot throw ${pt.name}: Point is route-locked. Cancel the active signal first.`;
     return {
-      ...interlocking,
-      lastInterlockEvent: `BLOCKED: ${pt.id} is route-locked. Cancel signal first.`,
+      interlocking: {
+        ...interlocking,
+        safetyViolations: interlocking.safetyViolations + 1,
+        safetyScore: Math.max(40, interlocking.safetyScore - 3),
+        lastInterlockEvent: `BLOCKED: ${msg}`,
+      },
+      error: msg,
     };
   }
   if (dep?.occupiedBy) {
+    const msg = `Cannot throw ${pt.name}: Track section ${dep.label} is occupied by Train ${dep.occupiedBy}.`;
     return {
-      ...interlocking,
-      lastInterlockEvent: `BLOCKED: ${pt.id} cannot throw while ${dep.label} occupied by ${dep.occupiedBy}.`,
+      interlocking: {
+        ...interlocking,
+        safetyViolations: interlocking.safetyViolations + 1,
+        safetyScore: Math.max(40, interlocking.safetyScore - 5),
+        lastInterlockEvent: `BLOCKED: ${msg}`,
+      },
+      error: msg,
     };
   }
+  const nextPos = pt.position === 'NORMAL' ? 'REVERSE' : 'NORMAL';
   return {
-    ...interlocking,
-    points: interlocking.points.map((p) =>
-      p.id === pointId ? { ...p, position: p.position === 'NORMAL' ? 'REVERSE' : 'NORMAL' } : p
-    ),
-    lastInterlockEvent: `Point ${pointId} switched to ${pt.position === 'NORMAL' ? 'REVERSE' : 'NORMAL'}.`,
+    interlocking: {
+      ...interlocking,
+      points: interlocking.points.map((p) =>
+        p.id === pointId ? { ...p, position: nextPos, detectionVerified: true } : p
+      ),
+      lastInterlockEvent: `${pt.name} switched, detected, and locked in ${nextPos} position.`,
+    },
   };
 }
 
 export function applyInterlockingRouteSet(
   interlocking: InterlockingRoomState,
   routeId: string
-): InterlockingRoomState {
+): { interlocking: InterlockingRoomState; error?: string; cancelled?: boolean; verificationSteps?: string[] } {
   const route = KZJ_ROUTES.find((r) => r.id === routeId);
-  if (!route) return interlocking;
+  if (!route) return { interlocking, error: 'Route definition not found.' };
   const sig = interlocking.signals.find((s) => s.id === route.signalId);
-  if (!sig) return interlocking;
+  if (!sig) return { interlocking, error: 'Signal not found.' };
 
   if (sig.activeRouteId === route.id) {
     return {
-      ...interlocking,
-      signals: interlocking.signals.map((s) =>
-        s.id === sig.id ? { ...s, aspect: 'RED', activeRouteId: null } : s
-      ),
-      circuits: interlocking.circuits.map((c) =>
-        c.lockedRouteId === route.id ? { ...c, lockedRouteId: null } : c
-      ),
-      points: interlocking.points.map((p) =>
-        p.lockedByRouteId === route.id ? { ...p, lockedByRouteId: null } : p
-      ),
-      lastInterlockEvent: `Route ${route.label} cancelled. ${sig.name} at RED.`,
+      interlocking: {
+        ...interlocking,
+        signals: interlocking.signals.map((s) =>
+          s.id === sig.id ? { ...s, aspect: 'RED', activeRouteId: null, callingOnActive: false } : s
+        ),
+        circuits: interlocking.circuits.map((c) =>
+          c.lockedRouteId === route.id ? { ...c, lockedRouteId: null } : c
+        ),
+        points: interlocking.points.map((p) =>
+          p.lockedByRouteId === route.id ? { ...p, lockedByRouteId: null } : p
+        ),
+        lastInterlockEvent: `Route ${route.label} cancelled. ${sig.name} restored to RED (Stop).`,
+      },
+      cancelled: true,
+    };
+  }
+
+  if (sig.faulted) {
+    const msg = `Cannot clear ${sig.name}: Active lamp/relay fault. Repair via S&T Maintenance or authorize Calling-On (15 km/h).`;
+    return {
+      interlocking: {
+        ...interlocking,
+        lastInterlockEvent: `FAULT BLOCK: ${msg}`,
+      },
+      error: msg,
     };
   }
 
   for (const cid of route.trackCircuits) {
     const c = interlocking.circuits.find((x) => x.id === cid);
-    if (c?.occupiedBy) {
+    if (c?.blockedForMaintenance) {
+      const msg = `Unsafe route rejected: ${c.label} is unavailable (${c.blockReason || 'Maintenance Block'}).`;
       return {
-        ...interlocking,
-        lastInterlockEvent: `INTERLOCK REJECTED: ${c.label} occupied by ${c.occupiedBy}.`,
+        interlocking: {
+          ...interlocking,
+          safetyViolations: interlocking.safetyViolations + 1,
+          safetyScore: Math.max(40, interlocking.safetyScore - 5),
+          lastInterlockEvent: `INTERLOCK REJECTED: ${msg}`,
+        },
+        error: msg,
+      };
+    }
+    if (c?.occupiedBy) {
+      const msg = `Unsafe route rejected: Track section ${c.label} is occupied by Train ${c.occupiedBy}.`;
+      return {
+        interlocking: {
+          ...interlocking,
+          safetyViolations: interlocking.safetyViolations + 1,
+          safetyScore: Math.max(40, interlocking.safetyScore - 5),
+          lastInterlockEvent: `INTERLOCK REJECTED: ${msg}`,
+        },
+        error: msg,
       };
     }
     if (c?.lockedRouteId) {
+      const msg = `Route conflict rejected: ${c.label} is already locked by another active route.`;
       return {
-        ...interlocking,
-        lastInterlockEvent: `INTERLOCK REJECTED: Conflicting route locked over ${c.label}.`,
+        interlocking: {
+          ...interlocking,
+          safetyViolations: interlocking.safetyViolations + 1,
+          safetyScore: Math.max(40, interlocking.safetyScore - 4),
+          lastInterlockEvent: `INTERLOCK REJECTED: ${msg}`,
+        },
+        error: msg,
       };
     }
   }
@@ -593,26 +1148,230 @@ export function applyInterlockingRouteSet(
   for (const [ptId] of Object.entries(route.requiredPoints)) {
     const pt = interlocking.points.find((p) => p.id === ptId);
     if (pt?.lockedByRouteId && pt.lockedByRouteId !== route.id) {
+      const msg = `Point conflict rejected: ${pt.name} is currently locked by another movement.`;
       return {
-        ...interlocking,
-        lastInterlockEvent: `INTERLOCK REJECTED: Point ${pt.id} locked by another route.`,
+        interlocking: {
+          ...interlocking,
+          safetyViolations: interlocking.safetyViolations + 1,
+          safetyScore: Math.max(40, interlocking.safetyScore - 4),
+          lastInterlockEvent: `INTERLOCK REJECTED: ${msg}`,
+        },
+        error: msg,
+      };
+    }
+  }
+
+  const aspect: SignalAspect =
+    interlocking.signallingSystem === 'ABSOLUTE_BLOCK' && route.targetAspect === 'DOUBLE_YELLOW'
+      ? 'YELLOW'
+      : route.targetAspect;
+
+  const verificationSteps = [
+    `1. Track occupancy clear (${route.trackCircuits.join(', ')})`,
+    '2. Block availability verified (no maintenance block)',
+    '3. Zero conflicting routes detected',
+    '4. Required railway points available',
+    '5. Points aligned to target position',
+    '6. Point detection verified & proved',
+    '7. Route locked electronically',
+    `8. Signal ${sig.id} cleared to ${aspect}`,
+  ];
+
+  return {
+    interlocking: {
+      ...interlocking,
+      points: interlocking.points.map((p) =>
+        route.requiredPoints[p.id]
+          ? { ...p, position: route.requiredPoints[p.id], lockedByRouteId: route.id, detectionVerified: true }
+          : p
+      ),
+      circuits: interlocking.circuits.map((c) =>
+        route.trackCircuits.includes(c.id) ? { ...c, lockedRouteId: route.id } : c
+      ),
+      signals: interlocking.signals.map((s) =>
+        s.id === sig.id
+          ? { ...s, aspect, activeRouteId: route.id, callingOnActive: false }
+          : s
+      ),
+      lastInterlockEvent: `Route established: ${route.label} (${aspect}). Points aligned, detected & locked.`,
+    },
+    verificationSteps,
+  };
+}
+
+export function applyCallingOnAuthorization(
+  interlocking: InterlockingRoomState,
+  routeId: string
+): { interlocking: InterlockingRoomState; error?: string } {
+  const route = KZJ_ROUTES.find((r) => r.id === routeId);
+  if (!route) return { interlocking, error: 'Route not found.' };
+  const sig = interlocking.signals.find((s) => s.id === route.signalId);
+  if (!sig || sig.type !== 'HOME') {
+    return {
+      interlocking,
+      error: 'Calling-On subsidiary signal can only be authorized on Home Entry signals (S-1 / S-2).',
+    };
+  }
+
+  for (const cid of route.trackCircuits) {
+    const c = interlocking.circuits.find((x) => x.id === cid);
+    if (c?.blockedForMaintenance) {
+      return {
+        interlocking,
+        error: `Cannot authorize Calling-On: ${c.label} has an active Maintenance Block.`,
+      };
+    }
+    if (c?.lockedRouteId) {
+      return {
+        interlocking,
+        error: `Cannot authorize Calling-On: Conflicting route locked over ${c.label}.`,
       };
     }
   }
 
   return {
-    ...interlocking,
-    points: interlocking.points.map((p) =>
-      route.requiredPoints[p.id]
-        ? { ...p, position: route.requiredPoints[p.id], lockedByRouteId: route.id }
-        : p
-    ),
-    circuits: interlocking.circuits.map((c) =>
-      route.trackCircuits.includes(c.id) ? { ...c, lockedRouteId: route.id } : c
-    ),
-    signals: interlocking.signals.map((s) =>
-      s.id === sig.id ? { ...s, aspect: route.targetAspect, activeRouteId: route.id } : s
-    ),
-    lastInterlockEvent: `Route locked: ${route.label} (${route.targetAspect}).`,
+    interlocking: {
+      ...interlocking,
+      points: interlocking.points.map((p) =>
+        route.requiredPoints[p.id]
+          ? { ...p, position: route.requiredPoints[p.id], lockedByRouteId: route.id, detectionVerified: true }
+          : p
+      ),
+      circuits: interlocking.circuits.map((c) =>
+        route.trackCircuits.includes(c.id) ? { ...c, lockedRouteId: route.id } : c
+      ),
+      signals: interlocking.signals.map((s) =>
+        s.id === sig.id
+          ? { ...s, aspect: 'CALLING_ON', activeRouteId: route.id, callingOnActive: true }
+          : s
+      ),
+      lastInterlockEvent: `Calling-On Signal (15 km/h Caution) authorized on ${sig.name} for ${route.platform || 'Main'}.`,
+    },
   };
+}
+
+export function repairSignalFault(
+  interlocking: InterlockingRoomState,
+  signalId: string
+): InterlockingRoomState {
+  return {
+    ...interlocking,
+    signals: interlocking.signals.map((s) =>
+      s.id === signalId ? { ...s, faulted: false, faultReason: undefined } : s
+    ),
+    lastInterlockEvent: `S&T Maintenance cleared lamp/relay fault on ${signalId}. Normal interlocking restored.`,
+  };
+}
+
+export function toggleCircuitMaintenanceBlock(
+  interlocking: InterlockingRoomState,
+  circuitId: string,
+  reason = 'Station Yard Track Inspection'
+): { interlocking: InterlockingRoomState; error?: string } {
+  const c = interlocking.circuits.find((x) => x.id === circuitId);
+  if (!c) return { interlocking, error: 'Track circuit not found.' };
+  if (!c.blockedForMaintenance && c.occupiedBy) {
+    return {
+      interlocking,
+      error: `Cannot block ${c.label} while occupied by Train ${c.occupiedBy}.`,
+    };
+  }
+  const nextBlocked = !c.blockedForMaintenance;
+  return {
+    interlocking: {
+      ...interlocking,
+      circuits: interlocking.circuits.map((x) =>
+        x.id === circuitId
+          ? { ...x, blockedForMaintenance: nextBlocked, blockReason: nextBlocked ? reason : undefined }
+          : x
+      ),
+      lastInterlockEvent: nextBlocked
+        ? `Maintenance Block placed on ${c.label}: ${reason}.`
+        : `Maintenance Block cancelled on ${c.label}. Track open for traffic.`,
+    },
+  };
+}
+
+export function computeDispatchAdvice(
+  interlocking: InterlockingRoomState,
+  approachingTrains: WorldTrainState[],
+  stationKm: number
+): DispatchAdvice[] {
+  const advice: DispatchAdvice[] = [];
+
+  const faultedSig = interlocking.signals.find((s) => s.faulted);
+  if (faultedSig) {
+    advice.push({
+      id: 'adv-fault',
+      severity: 'URGENT',
+      title: `Signal Fault on ${faultedSig.name}`,
+      explanation:
+        faultedSig.faultReason ||
+        'Main signal aspect cannot clear until repaired by S&T staff.',
+      suggestedAction:
+        'Click Signal on diagram or open Signals & Points to dispatch S&T repair or Calling-On.',
+    });
+  }
+
+  const waitingHome = approachingTrains.filter(
+    (t) => t.status === 'SIGNAL_WAIT' && Math.abs(t.distanceKm - stationKm) < 2.2 && Math.abs(t.distanceKm - stationKm) > 0.25
+  );
+  if (waitingHome.length > 0) {
+    const tr = waitingHome[0];
+    const isDown = tr.direction === 'DOWN';
+    const mainPf = isDown ? 'T_PF3' : 'T_PF2';
+    const mainFree =
+      !interlocking.circuits.find((c) => c.id === mainPf)?.occupiedBy &&
+      !interlocking.circuits.find((c) => c.id === mainPf)?.blockedForMaintenance;
+    const altPf = mainFree ? (isDown ? 'PF-3' : 'PF-2') : isDown ? 'PF-4' : 'PF-1';
+
+    advice.push({
+      id: `adv-wait-${tr.id}`,
+      severity: 'WARNING',
+      title: `Train ${tr.trainNumber} waiting at ${isDown ? 'S-1 Down Home' : 'S-2 Up Home'}`,
+      explanation: `${tr.name} (${tr.category}) is stopped at Red Home Signal.`,
+      suggestedAction: `Select ${tr.trainNumber} on diagram and request route to ${altPf}.`,
+    });
+  }
+
+  const dnApproaching = approachingTrains
+    .filter((t) => t.direction === 'DOWN' && t.distanceKm <= stationKm + 0.2)
+    .sort((a, b) => b.distanceKm - a.distanceKm);
+  if (dnApproaching.length >= 2) {
+    const lead = dnApproaching[0];
+    const behind = dnApproaching[1];
+    if (lead.priority >= 4 && behind.priority <= 2) {
+      advice.push({
+        id: 'adv-overtake',
+        severity: 'INFO',
+        title: `Overtake Opportunity: ${behind.trainNumber} behind ${lead.trainNumber}`,
+        explanation: `${lead.trainNumber} (${lead.category}) is ahead of faster ${behind.trainNumber} (${behind.category}).`,
+        suggestedAction: `Route ${lead.trainNumber} into PF-4 (Down Loop), then clear PF-3 (Down Main) for ${behind.trainNumber}.`,
+      });
+    }
+  }
+
+  const readyToDepart = interlocking.trains.find(
+    (t) => (t.status === 'HALTED' || t.status === 'LOOP_OVERTAKE' || t.status === 'WAITING_SIGNAL') && t.guardReady
+  );
+  if (readyToDepart) {
+    advice.push({
+      id: `adv-dep-${readyToDepart.id}`,
+      severity: 'INFO',
+      title: `${readyToDepart.trainNumber} Ready to Depart from ${readyToDepart.assignedPlatform}`,
+      explanation: 'Boarding & Guard brake continuity verified.',
+      suggestedAction: `Clear ${readyToDepart.assignedPlatform} Departure Starter.`,
+    });
+  }
+
+  if (advice.length === 0) {
+    advice.push({
+      id: 'adv-nominal',
+      severity: 'INFO',
+      title: 'Station Interlocking Nominal',
+      explanation: 'Track circuits clear. Incoming AI traffic running safely on schedule.',
+    });
+  }
+
+  return advice.slice(0, 3);
 }

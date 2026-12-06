@@ -1,6 +1,6 @@
 {
   "name": "Indian Railways: RailSanchalan",
-  "description": "Realistic Indian Railways 3D train simulator featuring Loco Pilot cab physics, Station Master electronic interlocking, VHF radio, and cross-platform multiplayer.",
+  "description": "Realistic Indian Railways 3D Station Master Simulator featuring an interactive Live Track Diagram, Electronic Interlocking, platform management, AI train overtakes and crossings, and per-train VHF radio communication.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

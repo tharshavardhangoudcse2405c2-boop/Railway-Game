@@ -1,21 +1,25 @@
-export type CareerRole =
+export type CareerRole = 'STATION_MASTER';
+
+export type StaffVoiceRole =
+  | 'STATION_MASTER'
+  | 'CONTROL_ROOM'
+  | 'ADJACENT_SM'
   | 'LOCO_PILOT'
   | 'ASSISTANT_LOCO_PILOT'
   | 'GUARD'
-  | 'STATION_MASTER'
-  | 'CONTROL_ROOM';
+  | 'MAINTENANCE'
+  | 'AI_SYSTEM';
 
 export type GameMode =
   | 'CAREER'
-  | 'FREE_DRIVE'
-  | 'STATION_MASTER'
-  | 'CONTROL_ROOM'
+  | 'FREE_OPERATIONS'
   | 'TIMETABLE'
   | 'SCENARIO'
-  | 'FREIGHT'
   | 'TRAINING';
 
-export type SignalAspect = 'RED' | 'YELLOW' | 'DOUBLE_YELLOW' | 'GREEN';
+export type SignalAspect = 'RED' | 'YELLOW' | 'DOUBLE_YELLOW' | 'GREEN' | 'CALLING_ON';
+
+export type SignallingSystemType = 'MACL_4_ASPECT' | 'ABSOLUTE_BLOCK';
 
 export type WeatherMode =
   | 'CLEAR'
@@ -28,18 +32,7 @@ export type WeatherMode =
 
 export type TimeOfDay = 'DAWN' | 'MORNING' | 'DAY' | 'GOLDEN' | 'NIGHT' | 'MIDNIGHT';
 
-export type CameraMode =
-  | 'CAB'
-  | 'ALP_SEAT'
-  | 'FRONT_LOCO'
-  | 'REAR_LOCO'
-  | 'CHASE'
-  | 'TRACKSIDE'
-  | 'FREE_CAM'
-  | 'COACH_INTERIOR'
-  | 'STATION_PLATFORM'
-  | 'ROOF_INSPECT'
-  | 'GUARD_VAN';
+export type StationCameraView = 'DESK' | 'WINDOW' | 'PLATFORM' | 'SIGNAL_YARD';
 
 export type StationMasterDifficulty = 'BEGINNER' | 'INTERMEDIATE' | 'ADVANCED';
 
@@ -49,6 +42,18 @@ export type LocoDriveType = 'ELECTRIC' | 'DIESEL' | 'EMU';
 
 export type TrackLane = 'DOWN_MAIN' | 'DOWN_LOOP' | 'UP_MAIN' | 'UP_LOOP' | 'SINGLE_LINE';
 
+export type ControlRoomSection =
+  | 'LIVE_DIAGRAM'
+  | 'OPERATIONS_OVERVIEW'
+  | 'TRAIN_MOVEMENTS'
+  | 'PLATFORM_MANAGEMENT'
+  | 'SIGNALS_POINTS'
+  | 'TIMETABLE'
+  | 'COMMUNICATION'
+  | 'INCIDENTS'
+  | 'REPORTS'
+  | 'CAREER_MODE';
+
 export type CoachCategory =
   | 'LHB_EOG'
   | 'LHB_AC1'
@@ -57,12 +62,14 @@ export type CoachCategory =
   | 'LHB_SL'
   | 'LHB_GS'
   | 'LHB_PANTRY'
+  | 'LHB_PARCEL'
   | 'LHB_CHAIR'
   | 'VB_CC'
   | 'VB_EC'
   | 'ICF_SL'
   | 'ICF_GS'
   | 'MEMU_COACH'
+  | 'DEMU_COACH'
   | 'BOXN_COAL'
   | 'GUARD_SLR';
 
@@ -101,6 +108,15 @@ export interface LocomotiveSpec {
   cabGlassTint: string;
   description: string;
   isTwinUnit?: boolean;
+  dynamicBrakeType?: 'REGENERATIVE' | 'RHEOSTATIC' | 'NONE';
+  soundProfile?:
+    | 'IGBT_3PHASE'
+    | 'TAP_CHANGER'
+    | 'ALCO_DIESEL'
+    | 'EMD_DIESEL'
+    | 'GE_DIESEL'
+    | 'EMU_3PHASE'
+    | 'DEMU_DIESEL';
 }
 
 export interface StationStop {
@@ -121,7 +137,15 @@ export interface StationStop {
 export interface TrackFeature {
   kmStart: number;
   kmEnd: number;
-  type: 'BRIDGE' | 'TUNNEL' | 'LEVEL_CROSSING' | 'CURVE' | 'GRADIENT' | 'YARD' | 'SINGLE_LINE' | 'MAINTENANCE_BLOCK';
+  type:
+    | 'BRIDGE'
+    | 'TUNNEL'
+    | 'LEVEL_CROSSING'
+    | 'CURVE'
+    | 'GRADIENT'
+    | 'YARD'
+    | 'SINGLE_LINE'
+    | 'MAINTENANCE_BLOCK';
   label: string;
   gradientPerMille?: number;
   speedRestrictionKmh?: number;
@@ -134,7 +158,10 @@ export interface RouteData {
   division: string;
   totalKm: number;
   electrified: boolean;
-  trackType: 'Double Broad Gauge (1676 mm)' | 'Quadruple Suburban Broad Gauge' | 'Mixed Single & Double Broad Gauge';
+  trackType:
+    | 'Double Broad Gauge (1676 mm)'
+    | 'Quadruple Suburban Broad Gauge'
+    | 'Mixed Single & Double Broad Gauge';
   maxSectionSpeedKmh: number;
   terrain: 'DECCAN_PLATEAU' | 'COASTAL_RIVER' | 'WESTERN_GHATS' | 'GANGETIC_PLAINS' | 'ARAVALLI_PLAINS';
   description: string;
@@ -162,8 +189,9 @@ export interface TrainService {
     | 'Mail/Express'
     | 'Passenger'
     | 'MEMU'
+    | 'DEMU'
     | 'Freight';
-  priority: 1 | 2 | 3 | 4 | 5; // 1 = Highest (Rajdhani/VB), 5 = Freight
+  priority: 1 | 2 | 3 | 4 | 5;
   originCode: string;
   destinationCode: string;
   routeId: string;
@@ -172,6 +200,7 @@ export interface TrainService {
   composition: CoachCategory[];
   departureTime: string;
   summary: string;
+  isVerifiedRealData?: boolean;
   timetable: TrainScheduleStop[];
 }
 
@@ -179,77 +208,23 @@ export interface ScenarioDef {
   id: string;
   title: string;
   mode: GameMode;
-  role: CareerRole;
-  trainNumber: string;
-  locoId: string;
   routeId: string;
-  startKm: number;
-  targetKm: number;
+  stationTierId: string;
   weather: WeatherMode;
   timeOfDay: TimeOfDay;
+  signallingSystem: SignallingSystemType;
   difficulty: 'Trainee' | 'Standard' | 'Senior' | 'Master';
-  stationTierId?: string;
   briefing: string;
   objectives: string[];
-}
-
-export interface DepartureProcedureState {
-  atStationCode: string | null;
-  atStationName: string | null;
-  scheduledHaltSec: number;
-  elapsedHaltSec: number;
-  boardingComplete: boolean;
-  brakeContinuityConfirmed: boolean;
-  guardSignal: 'RED_FLAG' | 'GREEN_FLAG' | 'GREEN_LAMP' | 'NONE';
-  guardReady: boolean;
-  routeVerified: boolean;
-  departureSignalCleared: boolean;
-}
-
-export interface PhysicsState {
-  distanceKm: number;
-  speedKmh: number;
-  speedMs: number;
-  throttleNotch: number;
-  reverser: -1 | 0 | 1;
-  a9Brake: number;
-  sa9Brake: number;
-  emergencyBrake: boolean;
-  pantographUp: boolean;
-  vcbClosed: boolean;
-  dieselEngineRunning: boolean;
-  headlightMode: 'OFF' | 'DIM' | 'BRIGHT';
-  wiperActive: boolean;
-  sanderActive: boolean;
-  hornActive: boolean;
-  tractiveEffortKN: number;
-  brakingEffortKN: number;
-  gradientPerMille: number;
-  bpPressure: number;
-  fpPressure: number;
-  bcPressure: number;
-  oheVoltageKV: number;
-  motorAmps: number;
-  wheelSlip: boolean;
-  vcdTimerSec: number;
-  vcdWarning: boolean;
-  permittedSpeedKmh: number;
-  nextSignalAspect: SignalAspect;
-  nextSignalDistanceM: number;
-  nextSignalName: string;
-  spadCount: number;
-  overspeedSeconds: number;
-  comfortScore: number;
-  doorsOpen: boolean;
-  stationHaltedAtCode: string | null;
-  boardingProgress: number;
-  activeLane: TrackLane;
-  departure: DepartureProcedureState;
+  targetTrainsHandled: number;
+  targetOvertakes: number;
+  initialFaultSignalId?: string;
+  initialBlockedCircuitId?: string;
 }
 
 export type RadioChannel =
-  | 'CH-1 Cab-Guard'
-  | 'CH-2 Station Master'
+  | 'CH-1 Platform-Guard'
+  | 'CH-2 Loco Pilot VHF'
   | 'CH-3 Section Control'
   | 'CH-9 Emergency';
 
@@ -258,9 +233,34 @@ export interface RadioMessage {
   timestamp: string;
   channel: RadioChannel;
   sender: string;
-  role: CareerRole | 'AI_SYSTEM';
+  role: StaffVoiceRole;
   text: string;
   priority: 'NORMAL' | 'URGENT';
+  trainNumber?: string;
+  trainName?: string;
+  callerIdentity?: string;
+  locationLabel?: string;
+  directionLabel?: 'DOWN' | 'UP';
+  purpose?: string;
+  voiceSeed?: number;
+}
+
+export interface IncomingRadioCall {
+  id: string;
+  trainNumber: string;
+  trainName: string;
+  callerName: string;
+  callerRole: StaffVoiceRole;
+  callerRoleLabel: string;
+  locoPilotIdentity: string;
+  locationLabel: string;
+  direction: 'DOWN' | 'UP';
+  purpose: string;
+  channel: RadioChannel;
+  previewText: string;
+  fullText: string;
+  timestamp: string;
+  voiceSeed: number;
 }
 
 export interface WorldTrainState {
@@ -271,6 +271,17 @@ export interface WorldTrainState {
   priority: 1 | 2 | 3 | 4 | 5;
   locoId: string;
   routeId: string;
+  originCode: string;
+  originName: string;
+  destinationCode: string;
+  destinationName: string;
+  scheduledArrival: string;
+  scheduledDeparture: string;
+  locoPilotName: string;
+  locoPilotShed: string;
+  guardName: string;
+  voiceSeed: number;
+  isVerifiedRealData: boolean;
   direction: 'DOWN' | 'UP';
   distanceKm: number;
   speedKmh: number;
@@ -278,14 +289,27 @@ export interface WorldTrainState {
   maxSpeedKmh: number;
   lane: TrackLane;
   lengthMeters: number;
-  status: 'RUNNING' | 'LOOP_HOLD_OVERTAKE' | 'CROSSING_HOLD' | 'STATION_HALT' | 'SIGNAL_WAIT' | 'DIVERTED';
+  status:
+    | 'RUNNING'
+    | 'LOOP_HOLD_OVERTAKE'
+    | 'CROSSING_HOLD'
+    | 'STATION_HALT'
+    | 'SIGNAL_WAIT'
+    | 'DIVERTED';
   delayMin: number;
   nextStationCode: string;
   assignedPlatform: string;
   currentAspect: SignalAspect;
+  currentSignalId?: string;
+  currentRouteId?: string | null;
+  currentCircuitId?: string;
   haltRemainingSec: number;
-  isPlayerTrain?: boolean;
   overtakenBy?: string;
+  doesStopAtStation?: boolean;
+  announcedAtStation?: boolean;
+  guardReadyForDeparture?: boolean;
+  requestedEntryCall?: boolean;
+  handledByStation?: boolean;
 }
 
 export interface MaintenanceBlock {
@@ -308,6 +332,8 @@ export interface TrackCircuit {
   y2: number;
   occupiedBy: string | null;
   lockedRouteId: string | null;
+  blockedForMaintenance?: boolean;
+  blockReason?: string;
 }
 
 export interface InterlockingPoint {
@@ -318,6 +344,7 @@ export interface InterlockingPoint {
   position: 'NORMAL' | 'REVERSE';
   lockedByRouteId: string | null;
   dependentTrackId: string;
+  detectionVerified?: boolean;
 }
 
 export interface InterlockingSignal {
@@ -329,6 +356,10 @@ export interface InterlockingSignal {
   direction: 'RIGHT' | 'LEFT';
   aspect: SignalAspect;
   activeRouteId: string | null;
+  faulted?: boolean;
+  faultReason?: string;
+  callingOnActive?: boolean;
+  routeIndicator?: string;
 }
 
 export interface InterlockingRoute {
@@ -339,6 +370,7 @@ export interface InterlockingRoute {
   requiredPoints: Record<string, 'NORMAL' | 'REVERSE'>;
   trackCircuits: string[];
   platform?: string;
+  direction: 'DOWN' | 'UP';
 }
 
 export interface StationTier {
@@ -359,15 +391,33 @@ export interface StationTrafficTrain {
   trainNumber: string;
   name: string;
   category: string;
+  locoId: string;
   trackCircuitId: string;
   direction: 'DOWN' | 'UP';
   speedKmh: number;
-  status: 'APPROACHING' | 'HALTED' | 'CLEARED' | 'DEPARTING' | 'LOOP_OVERTAKE';
+  status: 'APPROACHING' | 'HALTED' | 'CLEARED' | 'DEPARTING' | 'LOOP_OVERTAKE' | 'WAITING_SIGNAL';
   assignedPlatform: string;
   delayMin: number;
   distanceKm: number;
   priority: number;
-  isPlayerTrain?: boolean;
+  haltRemainingSec: number;
+  guardReady?: boolean;
+}
+
+export interface DispatchAdvice {
+  id: string;
+  severity: 'INFO' | 'WARNING' | 'URGENT';
+  title: string;
+  explanation: string;
+  suggestedAction?: string;
+}
+
+export interface ActivityLogEntry {
+  id: string;
+  timestamp: string;
+  category: 'SIGNAL' | 'PLATFORM' | 'TRAIN' | 'RADIO' | 'WARNING';
+  text: string;
+  trainNumber?: string;
 }
 
 export interface InterlockingRoomState {
@@ -375,22 +425,28 @@ export interface InterlockingRoomState {
   stationName: string;
   divisionCode: string;
   tierLevel: number;
+  signallingSystem: SignallingSystemType;
   circuits: TrackCircuit[];
   points: InterlockingPoint[];
   signals: InterlockingSignal[];
   trains: StationTrafficTrain[];
   lastInterlockEvent: string;
+  safetyScore: number;
+  punctualityScore: number;
+  trainsHandled: number;
+  overtakesCompleted: number;
+  crossingsManaged: number;
+  safetyViolations: number;
 }
 
 export interface CareerProfile {
   callsign: string;
-  rank: string;
   smRank: string;
   xp: number;
-  kmDriven: number;
   stationsManaged: number;
+  trainsHandled: number;
   overtakesManaged: number;
-  perfectStops: number;
-  spadIncidents: number;
+  crossingsManaged: number;
+  safetyViolations: number;
   completedScenarios: string[];
 }
