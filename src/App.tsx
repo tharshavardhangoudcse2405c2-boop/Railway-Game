@@ -9,10 +9,14 @@ import {
 } from './data/indianRailwaysData';
 import {
   applyCallingOnAuthorization,
+  applyCancelRoute,
   applyInterlockingPointToggle,
-  applyInterlockingRouteSet,
+  applyRouteLockRequest,
+  applySignalClearanceRequest,
+  applySignalDangerSet,
   createInitialWorldState,
   formatRailwayClock,
+  repairPointFault,
   repairSignalFault,
   resolveActiveTrainIdentity,
   stepWorldTraffic,
@@ -23,6 +27,7 @@ import {
   ActivityLogEntry,
   CareerProfile,
   IncomingRadioCall,
+  OperatingMode,
   RadioChannel,
   RadioMessage,
   ScenarioDef,
@@ -42,6 +47,7 @@ interface SavedShiftSnapshot {
   stationTierId: string;
   weather: WeatherMode;
   timeOfDay: TimeOfDay;
+  operatingMode?: OperatingMode;
   activeScenarioId: string | null;
   savedAtIso: string;
 }
@@ -128,6 +134,9 @@ export default function App() {
   );
   const [weather, setWeather] = useState<WeatherMode>(initialSnapshot?.weather || 'CLEAR');
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>(initialSnapshot?.timeOfDay || 'GOLDEN');
+  const [operatingMode, setOperatingMode] = useState<OperatingMode>(
+    initialSnapshot?.operatingMode || 'BEGINNER'
+  );
   const [activeScenarioId, setActiveScenarioId] = useState<string | null>(
     initialSnapshot?.activeScenarioId || null
   );
@@ -247,6 +256,7 @@ export default function App() {
       stationTierId,
       weather,
       timeOfDay,
+      operatingMode,
       activeScenarioId,
       savedAtIso: new Date().toISOString(),
     };
@@ -255,7 +265,7 @@ export default function App() {
     } catch {
       // ignore
     }
-  }, [stationTierId, weather, timeOfDay, activeScenarioId]);
+  }, [stationTierId, weather, timeOfDay, operatingMode, activeScenarioId]);
 
   // Periodic background auto-save every 20 seconds
   useEffect(() => {
@@ -303,6 +313,7 @@ export default function App() {
       }
 
       // Trigger incoming VHF call from Loco Pilot at Home Signal or Guard ready at Platform
+      let nextWithCallLog = nextWorld;
       if (!incomingCall) {
         const waitingHome = nextWorld.trains.find(
           (t) =>
@@ -337,6 +348,12 @@ export default function App() {
               timestamp: formatRailwayClock(nextWorld.simClockSeconds),
               voiceSeed: waitingHome.voiceSeed,
             });
+            nextWithCallLog = appendActivity(
+              nextWorld,
+              'CALL',
+              `Incoming call from ${waitingHome.locoPilotName} (${identity.trainNumber}) at ${homeId} requesting ${pf}.`,
+              identity.trainNumber
+            );
           }
         } else {
           const readyGuard = nextWorld.trains.find(
@@ -371,6 +388,12 @@ export default function App() {
                 timestamp: formatRailwayClock(nextWorld.simClockSeconds),
                 voiceSeed: readyGuard.voiceSeed,
               });
+              nextWithCallLog = appendActivity(
+                nextWorld,
+                'CALL',
+                `Incoming call from ${readyGuard.guardName} (${identity.trainNumber}) on ${pf} requesting Departure Starter ${starterId}.`,
+                identity.trainNumber
+              );
             }
           }
         }
@@ -406,7 +429,7 @@ export default function App() {
         );
       }
 
-      commitWorld(nextWorld);
+      commitWorld(nextWithCallLog);
     }, 250);
 
     return () => window.clearInterval(timer);
@@ -419,6 +442,7 @@ export default function App() {
     muted,
     incomingCall,
     commitWorld,
+    appendActivity,
   ]);
 
   const handleSelectTier = useCallback(
@@ -533,9 +557,9 @@ export default function App() {
     [commitWorld, appendActivity]
   );
 
-  const handleSetRoute = useCallback(
+  const handleLockRoute = useCallback(
     (routeId: string) => {
-      const res = applyInterlockingRouteSet(worldRef.current.interlocking, routeId);
+      const res = applyRouteLockRequest(worldRef.current.interlocking, routeId);
       if (!res.error) railwayAudio.playRelayClick();
       const nextWorld = appendActivity(
         { ...worldRef.current, interlocking: res.interlocking },
@@ -543,7 +567,20 @@ export default function App() {
         res.error || res.interlocking.lastInterlockEvent
       );
       commitWorld(nextWorld);
-      if (!res.error && !res.cancelled) {
+      return {
+        error: res.error,
+        signalId: res.signalId,
+        verificationSteps: res.verificationSteps,
+      };
+    },
+    [commitWorld, appendActivity]
+  );
+
+  const handleClearSignal = useCallback(
+    (signalId: string) => {
+      const res = applySignalClearanceRequest(worldRef.current.interlocking, signalId);
+      if (!res.error) {
+        railwayAudio.playRelayClick();
         setCareer((prev) => {
           const nextXp = prev.xp + 15;
           return {
@@ -553,11 +590,62 @@ export default function App() {
           };
         });
       }
+      const nextWorld = appendActivity(
+        { ...worldRef.current, interlocking: res.interlocking },
+        res.error ? 'WARNING' : 'SIGNAL',
+        res.error || res.interlocking.lastInterlockEvent
+      );
+      commitWorld(nextWorld);
       return {
         error: res.error,
-        cancelled: res.cancelled,
+        clearedAspect: res.clearedAspect,
         verificationSteps: res.verificationSteps,
       };
+    },
+    [commitWorld, appendActivity]
+  );
+
+  const handleSetSignalDanger = useCallback(
+    (signalId: string) => {
+      const res = applySignalDangerSet(worldRef.current.interlocking, signalId);
+      if (!res.error) railwayAudio.playRelayClick();
+      const nextWorld = appendActivity(
+        { ...worldRef.current, interlocking: res.interlocking },
+        res.error ? 'WARNING' : 'SIGNAL',
+        res.error || res.interlocking.lastInterlockEvent
+      );
+      commitWorld(nextWorld);
+      return { error: res.error };
+    },
+    [commitWorld, appendActivity]
+  );
+
+  const handleCancelRoute = useCallback(
+    (routeId: string) => {
+      const res = applyCancelRoute(worldRef.current.interlocking, routeId);
+      if (!res.error) railwayAudio.playRelayClick();
+      const nextWorld = appendActivity(
+        { ...worldRef.current, interlocking: res.interlocking },
+        res.error ? 'WARNING' : 'SIGNAL',
+        res.error || res.interlocking.lastInterlockEvent
+      );
+      commitWorld(nextWorld);
+      return { error: res.error };
+    },
+    [commitWorld, appendActivity]
+  );
+
+  const handleRepairPointFault = useCallback(
+    (pointId: string) => {
+      railwayAudio.playRelayClick();
+      const nextInterlocking = repairPointFault(worldRef.current.interlocking, pointId);
+      commitWorld(
+        appendActivity(
+          { ...worldRef.current, interlocking: nextInterlocking },
+          'SIGNAL',
+          nextInterlocking.lastInterlockEvent
+        )
+      );
     },
     [commitWorld, appendActivity]
   );
@@ -821,7 +909,7 @@ export default function App() {
           ...worldRef.current,
           radioFeed: [...worldRef.current.radioFeed.slice(-79), msg],
         },
-        'RADIO',
+        'CALL',
         `Incoming call accepted: ${incomingCall.trainNumber} (${incomingCall.callerRoleLabel}) — ${incomingCall.purpose}`,
         incomingCall.trainNumber
       )
@@ -847,6 +935,7 @@ export default function App() {
         muted={muted}
         weather={weather}
         timeOfDay={timeOfDay}
+        operatingMode={operatingMode}
         radioMessages={worldState.radioFeed}
         overtakeLog={worldState.overtakeLog}
         activityLog={worldState.activityLog}
@@ -854,12 +943,17 @@ export default function App() {
         activeScenario={activeScenario}
         scenarioCompleted={scenarioCompleted}
         selectedTrainId={selectedTrainId}
+        onChangeOperatingMode={setOperatingMode}
         onSelectTrain={setSelectedTrainId}
         onAllocatePlatform={handleAllocatePlatform}
         onSelectTier={handleSelectTier}
         onStartScenario={handleStartScenario}
+        onLockRoute={handleLockRoute}
+        onClearSignal={handleClearSignal}
+        onSetSignalDanger={handleSetSignalDanger}
+        onCancelRoute={handleCancelRoute}
         onTogglePoint={handleTogglePoint}
-        onSetRoute={handleSetRoute}
+        onRepairPointFault={handleRepairPointFault}
         onAuthorizeCallingOn={handleAuthorizeCallingOn}
         onRepairSignalFault={handleRepairSignalFault}
         onToggleCircuitBlock={handleToggleCircuitBlock}

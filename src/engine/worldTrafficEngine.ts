@@ -423,10 +423,23 @@ export function createInitialWorldState(
       return {
         ...s,
         faulted: true,
+        clearanceStatus: 'FAULTED' as const,
         faultReason: 'Aspect Relay / Lamp Filament Failure — Dispatch S&T or authorize Calling-On.',
       };
     }
     return { ...s };
+  });
+
+  const points = INITIAL_KZJ_POINTS.map((p) => {
+    if (scenario?.initialFaultPointId === p.id) {
+      return {
+        ...p,
+        detectionVerified: false,
+        faulted: true,
+        faultReason: 'Point Detection Circuit Open — Dispatch S&T Maintenance to restore detection.',
+      };
+    }
+    return { ...p, detectionVerified: true };
   });
 
   const interlocking: InterlockingRoomState = {
@@ -436,7 +449,7 @@ export function createInitialWorldState(
     tierLevel: stationTier.tierLevel,
     signallingSystem,
     circuits,
-    points: INITIAL_KZJ_POINTS.map((p) => ({ ...p, detectionVerified: true })),
+    points,
     signals,
     trains: [],
     lastInterlockEvent: `${stationTier.stationName} (${stationTier.stationCode}) Control Room active. ${seedTrains.length} unique AI trains active.`,
@@ -611,7 +624,7 @@ export function stepWorldTraffic(
           }
           pushEvent(
             `${train.trainNumber} (${train.name}) departing ${pf} on ${starterSig.name} (${starterSig.aspect}).`,
-            'PLATFORM',
+            'DEPARTURE',
             train,
             `${train.guardName} (${train.trainNumber})`,
             'GUARD',
@@ -655,11 +668,13 @@ export function stepWorldTraffic(
       // Auto-restore Home Signal to RED behind arriving train
       const homeSigId = isDown ? 'S1' : 'S2';
       const homeSig = nextInterlocking.signals.find((s) => s.id === homeSigId);
-      if (homeSig && (homeSig.aspect !== 'RED' || homeSig.callingOnActive)) {
-        const releasedRouteId = homeSig.activeRouteId;
+      if (homeSig && (homeSig.aspect !== 'RED' || homeSig.callingOnActive || homeSig.lockedRouteId)) {
+        const releasedRouteId = homeSig.activeRouteId || homeSig.lockedRouteId;
         homeSig.aspect = 'RED';
         homeSig.activeRouteId = null;
+        homeSig.lockedRouteId = null;
         homeSig.callingOnActive = false;
+        homeSig.clearanceStatus = homeSig.faulted ? 'FAULTED' : 'AT_DANGER';
         if (releasedRouteId) {
           nextInterlocking.circuits.forEach((c) => {
             if (c.lockedRouteId === releasedRouteId) c.lockedRouteId = null;
@@ -673,7 +688,7 @@ export function stepWorldTraffic(
 
       pushEvent(
         `${train.trainNumber} (${train.name}) arrived safely on ${pf}.`,
-        'PLATFORM',
+        'ARRIVAL',
         train,
         `${train.locoPilotName} (${train.trainNumber})`,
         'LOCO_PILOT',
@@ -700,10 +715,12 @@ export function stepWorldTraffic(
       const starterId =
         pf === 'PF-1' ? 'S6' : pf === 'PF-2' ? 'S5' : pf === 'PF-4' ? 'S4' : 'S3';
       const stSig = nextInterlocking.signals.find((s) => s.id === starterId);
-      if (stSig && stSig.aspect !== 'RED') {
-        const relRoute = stSig.activeRouteId;
+      if (stSig && (stSig.aspect !== 'RED' || stSig.lockedRouteId)) {
+        const relRoute = stSig.activeRouteId || stSig.lockedRouteId;
         stSig.aspect = 'RED';
         stSig.activeRouteId = null;
+        stSig.lockedRouteId = null;
+        stSig.clearanceStatus = stSig.faulted ? 'FAULTED' : 'AT_DANGER';
         if (relRoute) {
           nextInterlocking.circuits.forEach((c) => {
             if (c.lockedRouteId === relRoute) c.lockedRouteId = null;
@@ -1030,8 +1047,18 @@ export function applyInterlockingPointToggle(
   const pt = interlocking.points.find((p) => p.id === pointId);
   if (!pt) return { interlocking, error: 'Point ID not found.' };
   const dep = interlocking.circuits.find((c) => c.id === pt.dependentTrackId);
+  if (pt.faulted || pt.detectionVerified === false) {
+    const msg = `Cannot throw ${pt.name}: Point detection failure active. Dispatch S&T Maintenance to restore detection first.`;
+    return {
+      interlocking: {
+        ...interlocking,
+        lastInterlockEvent: `FAULT BLOCK: ${msg}`,
+      },
+      error: msg,
+    };
+  }
   if (pt.lockedByRouteId) {
-    const msg = `Cannot throw ${pt.name}: Point is route-locked. Cancel the active signal first.`;
+    const msg = `Cannot throw ${pt.name}: Point is route-locked. Cancel the locked route first.`;
     return {
       interlocking: {
         ...interlocking,
@@ -1066,21 +1093,239 @@ export function applyInterlockingPointToggle(
   };
 }
 
-export function applyInterlockingRouteSet(
+export function repairPointFault(
+  interlocking: InterlockingRoomState,
+  pointId: string
+): InterlockingRoomState {
+  return {
+    ...interlocking,
+    points: interlocking.points.map((p) =>
+      p.id === pointId
+        ? { ...p, faulted: false, faultReason: undefined, detectionVerified: true }
+        : p
+    ),
+    lastInterlockEvent: `S&T Maintenance verified and restored point detection on ${pointId}.`,
+  };
+}
+
+export interface SignalConditionCheck {
+  id: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export function evaluateSignalConditions(
+  interlocking: InterlockingRoomState,
+  signalId: string
+): {
+  checks: SignalConditionCheck[];
+  canClear: boolean;
+  permittedAspect: SignalAspect;
+  blockedReason?: string;
+} {
+  const sig = interlocking.signals.find((s) => s.id === signalId);
+  if (!sig) {
+    return {
+      checks: [],
+      canClear: false,
+      permittedAspect: 'RED',
+      blockedReason: 'Signal not found.',
+    };
+  }
+
+  const routeId = sig.lockedRouteId || sig.activeRouteId;
+  const route = routeId ? KZJ_ROUTES.find((r) => r.id === routeId) || null : null;
+  const checks: SignalConditionCheck[] = [];
+
+  // 1. Signal Lamp & Relay Health
+  const lampOk = !sig.faulted;
+  checks.push({
+    id: 'lamp',
+    label: 'Signal Lamp & Relay Health',
+    passed: lampOk,
+    detail: lampOk
+      ? 'Aspect relays and LEDs healthy.'
+      : sig.faultReason || 'Signal lamp or relay fault active.',
+  });
+
+  // 2. Route Locked
+  const routeLocked = Boolean(route);
+  checks.push({
+    id: 'route',
+    label: 'Route Locked for Signal',
+    passed: routeLocked,
+    detail: routeLocked
+      ? `Locked route: ${route!.label}`
+      : `No route locked for ${sig.name}. Lock a route first.`,
+  });
+
+  // 3. Track Occupancy & Block Availability
+  let trackClear = true;
+  let trackDetail = 'All route track sections clear and available.';
+  if (route) {
+    for (const cid of route.trackCircuits) {
+      const c = interlocking.circuits.find((x) => x.id === cid);
+      if (c?.blockedForMaintenance) {
+        trackClear = false;
+        trackDetail = `${c.label} is blocked for maintenance (${c.blockReason || 'Engineering Block'}).`;
+        break;
+      }
+      if (c?.occupiedBy) {
+        trackClear = false;
+        trackDetail = `Track Occupied on ${c.label} by Train ${c.occupiedBy}.`;
+        break;
+      }
+    }
+  } else {
+    trackClear = false;
+    trackDetail = 'Awaiting route selection to verify track circuits.';
+  }
+  checks.push({
+    id: 'track',
+    label: 'Track Occupancy & Block Status',
+    passed: trackClear,
+    detail: trackDetail,
+  });
+
+  // 4. Point Alignment & Detection
+  let pointsOk = true;
+  let pointsDetail = 'All required points aligned and detected.';
+  if (route) {
+    for (const [ptId, reqPos] of Object.entries(route.requiredPoints)) {
+      const pt = interlocking.points.find((p) => p.id === ptId);
+      if (!pt) {
+        pointsOk = false;
+        pointsDetail = `Required point ${ptId} missing.`;
+        break;
+      }
+      if (pt.faulted || pt.detectionVerified === false) {
+        pointsOk = false;
+        pointsDetail = `${pt.name} point detection failure (unproved).`;
+        break;
+      }
+      if (pt.position !== reqPos) {
+        pointsOk = false;
+        pointsDetail = `${pt.name} misaligned (currently ${pt.position}, requires ${reqPos}).`;
+        break;
+      }
+      if (pt.lockedByRouteId !== route.id) {
+        pointsOk = false;
+        pointsDetail = `${pt.name} is not locked to ${route.id}.`;
+        break;
+      }
+    }
+  } else {
+    pointsOk = false;
+    pointsDetail = 'No route points assigned yet.';
+  }
+  checks.push({
+    id: 'points',
+    label: 'Point Alignment & Detection',
+    passed: pointsOk,
+    detail: pointsDetail,
+  });
+
+  // 5. Block Ahead / Advance Section Authority
+  let blockAheadOk = true;
+  let blockAheadDetail = 'Track ahead clear for authorized movement.';
+  let permittedAspect: SignalAspect = 'RED';
+
+  if (route && lampOk && routeLocked && trackClear && pointsOk) {
+    if (sig.type === 'SHUNT' || route.isShunt) {
+      permittedAspect = 'SHUNT_PROCEED';
+      blockAheadDetail = 'Yard siding clear for low-speed shunting (15 km/h).';
+    } else if (sig.type === 'STARTER') {
+      const advId = route.direction === 'DOWN' ? 'T_DN_DEP' : 'T_UP_APP';
+      const advTc = interlocking.circuits.find((c) => c.id === advId);
+      if (advTc?.occupiedBy) {
+        blockAheadOk = false;
+        blockAheadDetail = `Advance Block ${advTc.label} occupied by Train ${advTc.occupiedBy}.`;
+      } else if (advTc?.blockedForMaintenance) {
+        blockAheadOk = false;
+        blockAheadDetail = `Advance Block ${advTc.label} has an active maintenance block.`;
+      } else {
+        const isLoopDeparture = sig.id === 'S4' || sig.id === 'S6';
+        permittedAspect = isLoopDeparture ? 'YELLOW' : 'GREEN';
+        blockAheadDetail = isLoopDeparture
+          ? 'Turnout speed 30 km/h from loop line — Caution (Yellow) permitted.'
+          : 'Advance block section free — Proceed (Green) permitted.';
+      }
+    } else if (sig.type === 'HOME') {
+      const isLoopArrival = route.platform === 'PF-4' || route.platform === 'PF-1';
+      if (isLoopArrival) {
+        permittedAspect = 'YELLOW';
+        blockAheadDetail = `Diverging turnout into ${route.platform} Loop — Caution (Yellow, 30 km/h) permitted.`;
+      } else {
+        const starterAheadId = route.platform === 'PF-3' ? 'S3' : 'S5';
+        const starterAhead = interlocking.signals.find((s) => s.id === starterAheadId);
+        if (starterAhead && starterAhead.aspect !== 'RED') {
+          permittedAspect = 'GREEN';
+          blockAheadDetail = `${starterAhead.name} ahead is cleared — Proceed (Green) permitted.`;
+        } else if (interlocking.signallingSystem === 'MACL_4_ASPECT') {
+          permittedAspect = 'DOUBLE_YELLOW';
+          blockAheadDetail = `${starterAhead?.name || 'Starter'} ahead is at Danger (Red) — Attention (Double Yellow) permitted.`;
+        } else {
+          permittedAspect = 'YELLOW';
+          blockAheadDetail = `Absolute Block rule (${starterAhead?.name || 'Starter'} at Red) — Caution (Yellow) permitted.`;
+        }
+      }
+    }
+  } else {
+    blockAheadOk = false;
+    blockAheadDetail = 'Waiting for route, track, and point safety conditions.';
+  }
+
+  checks.push({
+    id: 'ahead',
+    label: 'Next Signal / Block Section Authority',
+    passed: blockAheadOk,
+    detail: blockAheadDetail,
+  });
+
+  const canClear = checks.every((c) => c.passed);
+  const firstFailed = checks.find((c) => !c.passed);
+
+  return {
+    checks,
+    canClear,
+    permittedAspect: canClear ? permittedAspect : 'RED',
+    blockedReason: firstFailed ? firstFailed.detail : undefined,
+  };
+}
+
+// Stage 1: Lock Route & Align/Detect Points (Signal stays at RED until explicitly cleared!)
+export function applyRouteLockRequest(
   interlocking: InterlockingRoomState,
   routeId: string
-): { interlocking: InterlockingRoomState; error?: string; cancelled?: boolean; verificationSteps?: string[] } {
+): {
+  interlocking: InterlockingRoomState;
+  error?: string;
+  cancelled?: boolean;
+  signalId?: string;
+  verificationSteps?: string[];
+} {
   const route = KZJ_ROUTES.find((r) => r.id === routeId);
   if (!route) return { interlocking, error: 'Route definition not found.' };
   const sig = interlocking.signals.find((s) => s.id === route.signalId);
-  if (!sig) return { interlocking, error: 'Signal not found.' };
+  if (!sig) return { interlocking, error: 'Associated signal not found.' };
 
-  if (sig.activeRouteId === route.id) {
+  // Cancel if already locked or active on this route
+  if (sig.lockedRouteId === route.id || sig.activeRouteId === route.id) {
     return {
       interlocking: {
         ...interlocking,
         signals: interlocking.signals.map((s) =>
-          s.id === sig.id ? { ...s, aspect: 'RED', activeRouteId: null, callingOnActive: false } : s
+          s.id === sig.id
+            ? {
+                ...s,
+                aspect: 'RED',
+                activeRouteId: null,
+                lockedRouteId: null,
+                callingOnActive: false,
+                clearanceStatus: s.faulted ? 'FAULTED' : 'AT_DANGER',
+              }
+            : s
         ),
         circuits: interlocking.circuits.map((c) =>
           c.lockedRouteId === route.id ? { ...c, lockedRouteId: null } : c
@@ -1088,19 +1333,18 @@ export function applyInterlockingRouteSet(
         points: interlocking.points.map((p) =>
           p.lockedByRouteId === route.id ? { ...p, lockedByRouteId: null } : p
         ),
-        lastInterlockEvent: `Route ${route.label} cancelled. ${sig.name} restored to RED (Stop).`,
+        lastInterlockEvent: `Route ${route.label} cancelled. Points unlocked and ${sig.name} at RED (Danger).`,
       },
       cancelled: true,
+      signalId: sig.id,
     };
   }
 
-  if (sig.faulted) {
-    const msg = `Cannot clear ${sig.name}: Active lamp/relay fault. Repair via S&T Maintenance or authorize Calling-On (15 km/h).`;
+  // If signal already has a different route locked, reject until cancelled
+  if (sig.lockedRouteId && sig.lockedRouteId !== route.id) {
+    const msg = `${sig.name} already has route ${sig.lockedRouteId} locked. Cancel that route before locking another.`;
     return {
-      interlocking: {
-        ...interlocking,
-        lastInterlockEvent: `FAULT BLOCK: ${msg}`,
-      },
+      interlocking: { ...interlocking, lastInterlockEvent: `CONFLICT: ${msg}` },
       error: msg,
     };
   }
@@ -1132,7 +1376,7 @@ export function applyInterlockingRouteSet(
       };
     }
     if (c?.lockedRouteId) {
-      const msg = `Route conflict rejected: ${c.label} is already locked by another active route.`;
+      const msg = `Route conflict rejected: ${c.label} is already locked by another route.`;
       return {
         interlocking: {
           ...interlocking,
@@ -1147,8 +1391,22 @@ export function applyInterlockingRouteSet(
 
   for (const [ptId] of Object.entries(route.requiredPoints)) {
     const pt = interlocking.points.find((p) => p.id === ptId);
-    if (pt?.lockedByRouteId && pt.lockedByRouteId !== route.id) {
-      const msg = `Point conflict rejected: ${pt.name} is currently locked by another movement.`;
+    if (!pt) {
+      const msg = `Point ${ptId} not found in station interlocking.`;
+      return { interlocking, error: msg };
+    }
+    if (pt.faulted || pt.detectionVerified === false) {
+      const msg = `Route rejected: ${pt.name} has a point detection failure. Dispatch S&T Maintenance before locking route.`;
+      return {
+        interlocking: {
+          ...interlocking,
+          lastInterlockEvent: `POINT FAULT: ${msg}`,
+        },
+        error: msg,
+      };
+    }
+    if (pt.lockedByRouteId && pt.lockedByRouteId !== route.id) {
+      const msg = `Point conflict rejected: ${pt.name} is locked by another active route.`;
       return {
         interlocking: {
           ...interlocking,
@@ -1161,20 +1419,13 @@ export function applyInterlockingRouteSet(
     }
   }
 
-  const aspect: SignalAspect =
-    interlocking.signallingSystem === 'ABSOLUTE_BLOCK' && route.targetAspect === 'DOUBLE_YELLOW'
-      ? 'YELLOW'
-      : route.targetAspect;
-
   const verificationSteps = [
     `1. Track occupancy clear (${route.trackCircuits.join(', ')})`,
-    '2. Block availability verified (no maintenance block)',
-    '3. Zero conflicting routes detected',
-    '4. Required railway points available',
-    '5. Points aligned to target position',
-    '6. Point detection verified & proved',
-    '7. Route locked electronically',
-    `8. Signal ${sig.id} cleared to ${aspect}`,
+    '2. Zero conflicting routes or maintenance blocks',
+    '3. Required railway points available & healthy',
+    '4. Points aligned to target position',
+    '5. Point detection verified & proved',
+    `6. Route locked — Select ${sig.name} & Request Signal Clearance`,
   ];
 
   return {
@@ -1182,7 +1433,12 @@ export function applyInterlockingRouteSet(
       ...interlocking,
       points: interlocking.points.map((p) =>
         route.requiredPoints[p.id]
-          ? { ...p, position: route.requiredPoints[p.id], lockedByRouteId: route.id, detectionVerified: true }
+          ? {
+              ...p,
+              position: route.requiredPoints[p.id],
+              lockedByRouteId: route.id,
+              detectionVerified: true,
+            }
           : p
       ),
       circuits: interlocking.circuits.map((c) =>
@@ -1190,14 +1446,154 @@ export function applyInterlockingRouteSet(
       ),
       signals: interlocking.signals.map((s) =>
         s.id === sig.id
-          ? { ...s, aspect, activeRouteId: route.id, callingOnActive: false }
+          ? {
+              ...s,
+              aspect: 'RED',
+              activeRouteId: null,
+              lockedRouteId: route.id,
+              callingOnActive: false,
+              clearanceStatus: s.faulted ? 'FAULTED' : 'ROUTE_LOCKED_AWAITING_CLEARANCE',
+            }
           : s
       ),
-      lastInterlockEvent: `Route established: ${route.label} (${aspect}). Points aligned, detected & locked.`,
+      lastInterlockEvent: `Route locked: ${route.label}. Signal ${sig.name} remains at RED awaiting manual Signal Clearance.`,
     },
+    signalId: sig.id,
     verificationSteps,
   };
 }
+
+// Stage 2: Manual Signal Clearance Request (Separate from Route Setting!)
+export function applySignalClearanceRequest(
+  interlocking: InterlockingRoomState,
+  signalId: string
+): {
+  interlocking: InterlockingRoomState;
+  error?: string;
+  clearedAspect?: SignalAspect;
+  verificationSteps?: string[];
+} {
+  const sig = interlocking.signals.find((s) => s.id === signalId);
+  if (!sig) return { interlocking, error: 'Signal not found.' };
+
+  const evalRes = evaluateSignalConditions(interlocking, signalId);
+  if (!evalRes.canClear) {
+    const msg = `Signal clearance rejected for ${sig.name}: ${evalRes.blockedReason}`;
+    const isHardSafetyAttempt = Boolean(
+      sig.lockedRouteId &&
+        evalRes.checks.some((c) => (c.id === 'track' || c.id === 'points') && !c.passed)
+    );
+    return {
+      interlocking: {
+        ...interlocking,
+        safetyViolations: isHardSafetyAttempt
+          ? interlocking.safetyViolations + 1
+          : interlocking.safetyViolations,
+        safetyScore: isHardSafetyAttempt
+          ? Math.max(40, interlocking.safetyScore - 3)
+          : interlocking.safetyScore,
+        lastInterlockEvent: `SIGNAL REJECTED: ${msg}`,
+      },
+      error: msg,
+    };
+  }
+
+  const aspect = evalRes.permittedAspect;
+  const routeId = sig.lockedRouteId!;
+
+  // If a Starter signal cleared to GREEN on Main Line, upgrade an already-cleared Main Home Signal from DOUBLE_YELLOW/YELLOW to GREEN if applicable
+  const updatedSignals = interlocking.signals.map((s) => {
+    if (s.id === sig.id) {
+      return {
+        ...s,
+        aspect,
+        activeRouteId: routeId,
+        callingOnActive: false,
+        clearanceStatus: 'CLEARED' as const,
+      };
+    }
+    return s;
+  });
+
+  const verificationSteps = evalRes.checks.map(
+    (c, idx) => `${idx + 1}. ${c.label}: ${c.detail}`
+  );
+  verificationSteps.push(`6. Interlocking authorized ${sig.name} → ${aspect}`);
+
+  return {
+    interlocking: {
+      ...interlocking,
+      signals: updatedSignals,
+      lastInterlockEvent: `Signal Cleared: ${sig.name} now displaying ${aspect.replace(/_/g, ' ')} for locked route ${routeId}.`,
+    },
+    clearedAspect: aspect,
+    verificationSteps,
+  };
+}
+
+export function applySignalDangerSet(
+  interlocking: InterlockingRoomState,
+  signalId: string
+): { interlocking: InterlockingRoomState; error?: string } {
+  const sig = interlocking.signals.find((s) => s.id === signalId);
+  if (!sig) return { interlocking, error: 'Signal not found.' };
+  return {
+    interlocking: {
+      ...interlocking,
+      signals: interlocking.signals.map((s) =>
+        s.id === signalId
+          ? {
+              ...s,
+              aspect: 'RED',
+              activeRouteId: null,
+              callingOnActive: false,
+              clearanceStatus: s.faulted
+                ? 'FAULTED'
+                : s.lockedRouteId
+                ? 'ROUTE_LOCKED_AWAITING_CLEARANCE'
+                : 'AT_DANGER',
+            }
+          : s
+      ),
+      lastInterlockEvent: `${sig.name} returned to RED (Danger).`,
+    },
+  };
+}
+
+export function applyCancelRoute(
+  interlocking: InterlockingRoomState,
+  routeId: string
+): { interlocking: InterlockingRoomState; error?: string } {
+  const route = KZJ_ROUTES.find((r) => r.id === routeId);
+  if (!route) return { interlocking, error: 'Route not found.' };
+  return {
+    interlocking: {
+      ...interlocking,
+      signals: interlocking.signals.map((s) =>
+        s.id === route.signalId
+          ? {
+              ...s,
+              aspect: 'RED',
+              activeRouteId: null,
+              lockedRouteId: null,
+              callingOnActive: false,
+              clearanceStatus: s.faulted ? 'FAULTED' : 'AT_DANGER',
+            }
+          : s
+      ),
+      circuits: interlocking.circuits.map((c) =>
+        c.lockedRouteId === route.id ? { ...c, lockedRouteId: null } : c
+      ),
+      points: interlocking.points.map((p) =>
+        p.lockedByRouteId === route.id ? { ...p, lockedByRouteId: null } : p
+      ),
+      lastInterlockEvent: `Route ${route.label} cancelled. Track circuits & points unlocked.`,
+    },
+  };
+}
+
+// Legacy alias kept for convenience if any caller invokes single-call route lock
+export const applyInterlockingRouteSet = applyRouteLockRequest;
 
 export function applyCallingOnAuthorization(
   interlocking: InterlockingRoomState,
@@ -1213,6 +1609,16 @@ export function applyCallingOnAuthorization(
     };
   }
 
+  for (const [ptId] of Object.entries(route.requiredPoints)) {
+    const pt = interlocking.points.find((p) => p.id === ptId);
+    if (pt?.faulted || pt?.detectionVerified === false) {
+      return {
+        interlocking,
+        error: `Cannot authorize Calling-On: ${pt.name} has an active point detection fault.`,
+      };
+    }
+  }
+
   for (const cid of route.trackCircuits) {
     const c = interlocking.circuits.find((x) => x.id === cid);
     if (c?.blockedForMaintenance) {
@@ -1221,7 +1627,7 @@ export function applyCallingOnAuthorization(
         error: `Cannot authorize Calling-On: ${c.label} has an active Maintenance Block.`,
       };
     }
-    if (c?.lockedRouteId) {
+    if (c?.lockedRouteId && c.lockedRouteId !== route.id) {
       return {
         interlocking,
         error: `Cannot authorize Calling-On: Conflicting route locked over ${c.label}.`,
@@ -1234,7 +1640,12 @@ export function applyCallingOnAuthorization(
       ...interlocking,
       points: interlocking.points.map((p) =>
         route.requiredPoints[p.id]
-          ? { ...p, position: route.requiredPoints[p.id], lockedByRouteId: route.id, detectionVerified: true }
+          ? {
+              ...p,
+              position: route.requiredPoints[p.id],
+              lockedByRouteId: route.id,
+              detectionVerified: true,
+            }
           : p
       ),
       circuits: interlocking.circuits.map((c) =>
@@ -1242,10 +1653,17 @@ export function applyCallingOnAuthorization(
       ),
       signals: interlocking.signals.map((s) =>
         s.id === sig.id
-          ? { ...s, aspect: 'CALLING_ON', activeRouteId: route.id, callingOnActive: true }
+          ? {
+              ...s,
+              aspect: 'CALLING_ON',
+              activeRouteId: route.id,
+              lockedRouteId: route.id,
+              callingOnActive: true,
+              clearanceStatus: 'CLEARED',
+            }
           : s
       ),
-      lastInterlockEvent: `Calling-On Signal (15 km/h Caution) authorized on ${sig.name} for ${route.platform || 'Main'}.`,
+      lastInterlockEvent: `Calling-On Subsidiary Signal (15 km/h Caution) authorized on ${sig.name} for ${route.platform || 'Main'}.`,
     },
   };
 }
@@ -1257,7 +1675,14 @@ export function repairSignalFault(
   return {
     ...interlocking,
     signals: interlocking.signals.map((s) =>
-      s.id === signalId ? { ...s, faulted: false, faultReason: undefined } : s
+      s.id === signalId
+        ? {
+            ...s,
+            faulted: false,
+            faultReason: undefined,
+            clearanceStatus: s.lockedRouteId ? 'ROUTE_LOCKED_AWAITING_CLEARANCE' : 'AT_DANGER',
+          }
+        : s
     ),
     lastInterlockEvent: `S&T Maintenance cleared lamp/relay fault on ${signalId}. Normal interlocking restored.`,
   };
@@ -1299,6 +1724,19 @@ export function computeDispatchAdvice(
 ): DispatchAdvice[] {
   const advice: DispatchAdvice[] = [];
 
+  const faultedPt = interlocking.points.find((p) => p.faulted || p.detectionVerified === false);
+  if (faultedPt) {
+    advice.push({
+      id: 'adv-pt-fault',
+      severity: 'URGENT',
+      title: `Point Detection Failure on ${faultedPt.name}`,
+      explanation:
+        faultedPt.faultReason ||
+        'Mechanical point detection is lost. Routes using this point cannot lock.',
+      suggestedAction: 'Open Point Control or Incidents to dispatch S&T repair immediately.',
+    });
+  }
+
   const faultedSig = interlocking.signals.find((s) => s.faulted);
   if (faultedSig) {
     advice.push({
@@ -1309,12 +1747,28 @@ export function computeDispatchAdvice(
         faultedSig.faultReason ||
         'Main signal aspect cannot clear until repaired by S&T staff.',
       suggestedAction:
-        'Click Signal on diagram or open Signals & Points to dispatch S&T repair or Calling-On.',
+        'Select Signal to dispatch S&T repair or authorize Calling-On (15 km/h).',
+    });
+  }
+
+  const lockedNotCleared = interlocking.signals.find(
+    (s) => s.lockedRouteId && s.aspect === 'RED' && !s.faulted
+  );
+  if (lockedNotCleared) {
+    advice.push({
+      id: `adv-clear-${lockedNotCleared.id}`,
+      severity: 'INFO',
+      title: `Route Locked — Clear ${lockedNotCleared.name}`,
+      explanation: `Path ${lockedNotCleared.lockedRouteId} is aligned and locked, but signal is still at Danger (Red).`,
+      suggestedAction: `Select ${lockedNotCleared.name} and click Request Signal Clearance.`,
     });
   }
 
   const waitingHome = approachingTrains.filter(
-    (t) => t.status === 'SIGNAL_WAIT' && Math.abs(t.distanceKm - stationKm) < 2.2 && Math.abs(t.distanceKm - stationKm) > 0.25
+    (t) =>
+      t.status === 'SIGNAL_WAIT' &&
+      Math.abs(t.distanceKm - stationKm) < 2.2 &&
+      Math.abs(t.distanceKm - stationKm) > 0.25
   );
   if (waitingHome.length > 0) {
     const tr = waitingHome[0];
@@ -1328,9 +1782,9 @@ export function computeDispatchAdvice(
     advice.push({
       id: `adv-wait-${tr.id}`,
       severity: 'WARNING',
-      title: `Train ${tr.trainNumber} waiting at ${isDown ? 'S-1 Down Home' : 'S-2 Up Home'}`,
+      title: `Train ${tr.trainNumber} waiting at ${isDown ? 'West Home Signal' : 'East Home Signal'}`,
       explanation: `${tr.name} (${tr.category}) is stopped at Red Home Signal.`,
-      suggestedAction: `Select ${tr.trainNumber} on diagram and request route to ${altPf}.`,
+      suggestedAction: `Select ${tr.trainNumber}, lock route to ${altPf}, then clear Home Signal.`,
     });
   }
 
@@ -1346,13 +1800,15 @@ export function computeDispatchAdvice(
         severity: 'INFO',
         title: `Overtake Opportunity: ${behind.trainNumber} behind ${lead.trainNumber}`,
         explanation: `${lead.trainNumber} (${lead.category}) is ahead of faster ${behind.trainNumber} (${behind.category}).`,
-        suggestedAction: `Route ${lead.trainNumber} into PF-4 (Down Loop), then clear PF-3 (Down Main) for ${behind.trainNumber}.`,
+        suggestedAction: `Route ${lead.trainNumber} to Platform 4 (Loop), clear signal, then route ${behind.trainNumber} to Platform 3 (Main).`,
       });
     }
   }
 
   const readyToDepart = interlocking.trains.find(
-    (t) => (t.status === 'HALTED' || t.status === 'LOOP_OVERTAKE' || t.status === 'WAITING_SIGNAL') && t.guardReady
+    (t) =>
+      (t.status === 'HALTED' || t.status === 'LOOP_OVERTAKE' || t.status === 'WAITING_SIGNAL') &&
+      t.guardReady
   );
   if (readyToDepart) {
     advice.push({
@@ -1360,7 +1816,7 @@ export function computeDispatchAdvice(
       severity: 'INFO',
       title: `${readyToDepart.trainNumber} Ready to Depart from ${readyToDepart.assignedPlatform}`,
       explanation: 'Boarding & Guard brake continuity verified.',
-      suggestedAction: `Clear ${readyToDepart.assignedPlatform} Departure Starter.`,
+      suggestedAction: `Lock departure route from ${readyToDepart.assignedPlatform} and clear its Starter Signal.`,
     });
   }
 

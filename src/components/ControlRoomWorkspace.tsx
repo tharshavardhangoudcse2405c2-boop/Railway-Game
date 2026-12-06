@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   Activity,
-  Award,
   BarChart3,
   Bell,
   ChevronDown,
@@ -17,6 +16,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Pause,
+  PhoneCall,
   Play,
   Radio,
   RotateCcw,
@@ -41,9 +41,11 @@ import {
   CareerProfile,
   ControlRoomSection,
   InterlockingRoomState,
+  OperatingMode,
   RadioChannel,
   RadioMessage,
   ScenarioDef,
+  SignalAspect,
   SignallingSystemType,
   StaffVoiceRole,
   StationCameraView,
@@ -53,17 +55,26 @@ import {
   WorldTrainState,
 } from '../types/railway';
 import {
-  CareerModeView,
-  CommunicationCentreView,
   IncidentsView,
-  OperationsOverviewView,
+  LiveOperationsView,
   PlatformManagementView,
+  PointControlView,
   ReportsView,
-  SignalsAndPointsView,
+  SignalControlView,
   TimetableView,
-  TrainMovementsView,
+  TrainManagementView,
+  WalkieTalkieView,
 } from './ControlRoomViews';
 import { LiveTrackDiagram } from './LiveTrackDiagram';
+import { SignalControlPanel } from './SignalControlPanel';
+import { WalkieTalkieRadio } from './WalkieTalkieRadio';
+
+interface ActionFeedbackResult {
+  error?: string;
+  signalId?: string;
+  clearedAspect?: SignalAspect;
+  verificationSteps?: string[];
+}
 
 interface ControlRoomWorkspaceProps {
   interlocking: InterlockingRoomState;
@@ -76,6 +87,7 @@ interface ControlRoomWorkspaceProps {
   muted: boolean;
   weather: WeatherMode;
   timeOfDay: TimeOfDay;
+  operatingMode: OperatingMode;
   radioMessages: RadioMessage[];
   overtakeLog: string[];
   activityLog: ActivityLogEntry[];
@@ -83,12 +95,17 @@ interface ControlRoomWorkspaceProps {
   activeScenario: ScenarioDef | null;
   scenarioCompleted: boolean;
   selectedTrainId: string | null;
+  onChangeOperatingMode: (mode: OperatingMode) => void;
   onSelectTrain: (trainId: string) => void;
   onAllocatePlatform: (trainId: string, platformId: string) => void;
   onSelectTier: (tier: StationTier) => void;
   onStartScenario: (scn: ScenarioDef) => void;
+  onLockRoute: (routeId: string) => ActionFeedbackResult | void;
+  onClearSignal: (signalId: string) => ActionFeedbackResult | void;
+  onSetSignalDanger: (signalId: string) => ActionFeedbackResult | void;
+  onCancelRoute: (routeId: string) => ActionFeedbackResult | void;
   onTogglePoint: (pointId: string) => { error?: string } | void;
-  onSetRoute: (routeId: string) => { error?: string; cancelled?: boolean; verificationSteps?: string[] } | void;
+  onRepairPointFault: (pointId: string) => void;
   onAuthorizeCallingOn: (routeId: string) => { error?: string } | void;
   onRepairSignalFault: (signalId: string) => void;
   onToggleCircuitBlock: (circuitId: string) => { error?: string } | void;
@@ -111,17 +128,19 @@ interface ControlRoomWorkspaceProps {
 }
 
 const NAV_ITEMS: Array<{ id: ControlRoomSection; label: string; icon: typeof Compass }> = [
-  { id: 'LIVE_DIAGRAM', label: 'Live Track Diagram', icon: Compass },
-  { id: 'OPERATIONS_OVERVIEW', label: 'Operations Overview', icon: LayoutDashboard },
-  { id: 'TRAIN_MOVEMENTS', label: 'Train Movements', icon: TrainFront },
+  { id: 'LIVE_OPERATIONS', label: 'Live Operations', icon: LayoutDashboard },
+  { id: 'LIVE_DIAGRAM', label: 'Track Diagram', icon: Compass },
+  { id: 'SIGNAL_CONTROL', label: 'Signal Control', icon: ShieldCheck },
+  { id: 'POINT_CONTROL', label: 'Point Control', icon: GitBranch },
+  { id: 'TRAIN_MANAGEMENT', label: 'Train Management', icon: TrainFront },
   { id: 'PLATFORM_MANAGEMENT', label: 'Platform Management', icon: Layers },
-  { id: 'SIGNALS_POINTS', label: 'Signals and Points', icon: ShieldCheck },
   { id: 'TIMETABLE', label: 'Timetable', icon: Clock },
-  { id: 'COMMUNICATION', label: 'Communication Centre', icon: Radio },
+  { id: 'WALKIE_TALKIE', label: 'Walkie-Talkie', icon: Radio },
   { id: 'INCIDENTS', label: 'Incidents', icon: ShieldAlert },
   { id: 'REPORTS', label: 'Reports', icon: BarChart3 },
-  { id: 'CAREER_MODE', label: 'Career Mode', icon: Award },
 ];
+
+type ActivityTab = 'ALL' | 'INCOMING_CALLS' | 'ARRIVAL' | 'DEPARTURE' | 'SIGNAL' | 'WARNING';
 
 export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
   interlocking,
@@ -134,6 +153,7 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
   muted,
   weather,
   timeOfDay,
+  operatingMode,
   radioMessages,
   overtakeLog,
   activityLog,
@@ -141,12 +161,17 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
   activeScenario,
   scenarioCompleted,
   selectedTrainId,
+  onChangeOperatingMode,
   onSelectTrain,
   onAllocatePlatform,
   onSelectTier,
   onStartScenario,
+  onLockRoute,
+  onClearSignal,
+  onSetSignalDanger,
+  onCancelRoute,
   onTogglePoint,
-  onSetRoute,
+  onRepairPointFault,
   onAuthorizeCallingOn,
   onRepairSignalFault,
   onToggleCircuitBlock,
@@ -165,18 +190,20 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightCollapsed, setRightCollapsed] = useState(false);
   const [bottomCollapsed, setBottomCollapsed] = useState(false);
+  const [rightTab, setRightTab] = useState<'TRAIN_INFO' | 'SIGNAL_CONTROL'>('TRAIN_INFO');
   const [show3dPreview, setShow3dPreview] = useState(false);
+  const [showWalkieDrawer, setShowWalkieDrawer] = useState(false);
   const [cameraView, setCameraView] = useState<StationCameraView>('WINDOW');
 
   const [selectedPlatformId, setSelectedPlatformId] = useState<string | null>(null);
-  const [selectedSignalId, setSelectedSignalId] = useState<string | null>('S1');
+  const [selectedSignalId, setSelectedSignalId] = useState<string>('S1');
   const [routeFeedback, setRouteFeedback] = useState<{
     type: 'SUCCESS' | 'ERROR' | 'INFO';
     text: string;
     steps?: string[];
   } | null>(null);
 
-  const [activityFilter, setActivityFilter] = useState<'ALL' | ActivityLogEntry['category']>('ALL');
+  const [activityFilter, setActivityFilter] = useState<ActivityTab>('ALL');
   const [showNotifications, setShowNotifications] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [saveConfirmMsg, setSaveConfirmMsg] = useState<string | null>(null);
@@ -207,12 +234,15 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
     [interlocking, approachingTrains, selectedTier.km]
   );
 
-  const faultedCount = interlocking.signals.filter((s) => s.faulted).length;
+  const faultedSigCount = interlocking.signals.filter((s) => s.faulted).length;
+  const faultedPtCount = interlocking.points.filter(
+    (p) => p.faulted || p.detectionVerified === false
+  ).length;
   const blockedCount = interlocking.circuits.filter((c) => c.blockedForMaintenance).length;
   const waitingCount = approachingTrains.filter((t) => t.status === 'SIGNAL_WAIT').length;
 
   const operationalStatus =
-    faultedCount > 0 || blockedCount > 0
+    faultedSigCount > 0 || faultedPtCount > 0 || blockedCount > 0
       ? { label: 'Alert', tone: 'text-orange-400', dot: 'bg-orange-500' }
       : waitingCount > 0 || weather === 'FOG' || weather === 'THUNDERSTORM'
       ? { label: 'Caution', tone: 'text-amber-400', dot: 'bg-amber-400' }
@@ -220,6 +250,16 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
 
   const notifications = useMemo(() => {
     const items: Array<{ id: string; title: string; detail: string; urgent: boolean }> = [];
+    interlocking.points
+      .filter((p) => p.faulted || p.detectionVerified === false)
+      .forEach((p) =>
+        items.push({
+          id: `n-pt-${p.id}`,
+          title: `Point Detection Failure: ${p.name}`,
+          detail: p.faultReason || 'Routes using this point cannot lock until S&T repairs it.',
+          urgent: true,
+        })
+      );
     interlocking.signals
       .filter((s) => s.faulted)
       .forEach((s) =>
@@ -246,14 +286,53 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
         items.push({
           id: `n-wait-${t.id}`,
           title: `${t.trainNumber} Waiting at Signal`,
-          detail: `${t.name} (${t.direction}) awaiting clearance for ${platformAllocations[t.id] || t.assignedPlatform}.`,
+          detail: `${t.name} (${t.direction}) awaiting clearance for ${
+            platformAllocations[t.id] || t.assignedPlatform
+          }.`,
           urgent: false,
         })
       );
     return items;
-  }, [interlocking.signals, interlocking.circuits, approachingTrains, selectedTier.km, platformAllocations]);
+  }, [
+    interlocking.points,
+    interlocking.signals,
+    interlocking.circuits,
+    approachingTrains,
+    selectedTier.km,
+    platformAllocations,
+  ]);
 
-  const handleDirectRouteRequest = (
+  // Two-stage interlocking actions with immediate validation feedback
+  const handleLockRouteAction = (routeId: string) => {
+    const rt = KZJ_ROUTES.find((r) => r.id === routeId);
+    const sig = rt ? interlocking.signals.find((s) => s.id === rt.signalId) : null;
+    // Toggle cancel if already locked
+    if (sig && (sig.lockedRouteId === routeId || sig.activeRouteId === routeId)) {
+      onCancelRoute(routeId);
+      setRouteFeedback({
+        type: 'INFO',
+        text: `Route ${routeId} cancelled. Signal ${sig.id} returned to RED and points unlocked.`,
+      });
+      return;
+    }
+
+    const res = onLockRoute(routeId);
+    if (res && res.error) {
+      setRouteFeedback({ type: 'ERROR', text: res.error });
+      return;
+    }
+    const targetSigId = res?.signalId || rt?.signalId || selectedSignalId;
+    setSelectedSignalId(targetSigId);
+    setRightTab('SIGNAL_CONTROL');
+    setRightCollapsed(false);
+    setRouteFeedback({
+      type: 'INFO',
+      text: `Route ${rt?.label || routeId} locked and points proved. Signal ${targetSigId} remains at RED — click Request Signal Clearance to clear it.`,
+      steps: res?.verificationSteps,
+    });
+  };
+
+  const handleDiagramRouteLock = (
     train: WorldTrainState,
     routeId: string,
     platformId?: string
@@ -261,19 +340,46 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
     if (platformId) {
       onAllocatePlatform(train.id, platformId);
     }
-    const res = onSetRoute(routeId);
+    handleLockRouteAction(routeId);
+  };
+
+  const handleClearSignalAction = (signalId: string) => {
+    setSelectedSignalId(signalId);
+    const res = onClearSignal(signalId);
     if (res && res.error) {
       setRouteFeedback({ type: 'ERROR', text: res.error });
-    } else if (res && res.cancelled) {
-      setRouteFeedback({
-        type: 'INFO',
-        text: `Route ${routeId} cancelled and signal restored to RED.`,
-      });
     } else {
+      const aspectText = res?.clearedAspect
+        ? res.clearedAspect.replace(/_/g, ' ')
+        : 'CLEARED';
       setRouteFeedback({
         type: 'SUCCESS',
-        text: `Safe route established for Train ${train.trainNumber} (${train.name}).`,
+        text: `Signal ${signalId} cleared to ${aspectText} after interlocking checks passed.`,
         steps: res?.verificationSteps,
+      });
+    }
+  };
+
+  const handleSetSignalDangerAction = (signalId: string) => {
+    const res = onSetSignalDanger(signalId);
+    if (res && res.error) {
+      setRouteFeedback({ type: 'ERROR', text: res.error });
+    } else {
+      setRouteFeedback({
+        type: 'INFO',
+        text: `Signal ${signalId} manually returned to RED (Danger).`,
+      });
+    }
+  };
+
+  const handleCancelRouteAction = (routeId: string) => {
+    const res = onCancelRoute(routeId);
+    if (res && res.error) {
+      setRouteFeedback({ type: 'ERROR', text: res.error });
+    } else {
+      setRouteFeedback({
+        type: 'INFO',
+        text: `Route ${routeId} cancelled and track circuits unlocked.`,
       });
     }
   };
@@ -285,7 +391,7 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
     } else {
       setRouteFeedback({
         type: 'INFO',
-        text: `Railway point ${pointId} switched and point detection verified.`,
+        text: `Railway point ${pointId} switched and point detection proved.`,
       });
     }
   };
@@ -304,6 +410,9 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
 
   const filteredActivities = useMemo(() => {
     if (activityFilter === 'ALL') return activityLog;
+    if (activityFilter === 'INCOMING_CALLS') {
+      return activityLog.filter((a) => a.category === 'CALL' || a.category === 'RADIO');
+    }
     return activityLog.filter((a) => a.category === activityFilter);
   }, [activityLog, activityFilter]);
 
@@ -316,28 +425,64 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
     weather,
     timeOfDay,
     cameraView,
+    operatingMode,
     platformAllocations,
     selectedTrainId: selectedTrain?.id || null,
+    selectedSignalId,
+    lastValidationMessage: routeFeedback,
     radioMessages,
     overtakeLog,
     activeScenario,
     scenarioCompleted,
     onChangeCameraView: setCameraView,
-    onSelectTrain,
+    onSelectTrain: (id: string) => {
+      onSelectTrain(id);
+      setRightTab('TRAIN_INFO');
+    },
+    onSelectSignal: (sigId: string) => {
+      setSelectedSignalId(sigId);
+      setRightTab('SIGNAL_CONTROL');
+    },
     onJumpToDiagram: (trainId?: string) => {
-      if (trainId) onSelectTrain(trainId);
+      if (trainId) {
+        onSelectTrain(trainId);
+        setRightTab('TRAIN_INFO');
+      }
       setSection('LIVE_DIAGRAM');
     },
-    onAllocatePlatform,
-    onSetRoute: (routeId: string) => {
-      const res = onSetRoute(routeId);
-      if (res && res.error) setRouteFeedback({ type: 'ERROR', text: res.error });
-      else if (res?.cancelled) setRouteFeedback({ type: 'INFO', text: 'Route cancelled, signal set to RED.' });
-      else setRouteFeedback({ type: 'SUCCESS', text: `Route ${routeId} verified & cleared.`, steps: res?.verificationSteps });
+    onJumpToSignalControl: (sigId?: string) => {
+      if (sigId) setSelectedSignalId(sigId);
+      setSection('SIGNAL_CONTROL');
     },
+    onOpenWalkieTalkie: (trainId?: string) => {
+      if (trainId) onSelectTrain(trainId);
+      if (section === 'LIVE_DIAGRAM') {
+        setShowWalkieDrawer(true);
+      } else {
+        setSection('WALKIE_TALKIE');
+      }
+    },
+    onAllocatePlatform,
+    onLockRoute: handleLockRouteAction,
+    onClearSignal: handleClearSignalAction,
+    onSetSignalDanger: handleSetSignalDangerAction,
+    onCancelRoute: handleCancelRouteAction,
     onTogglePoint: handleDiagramPointToggle,
+    onRepairPointFault: (ptId: string) => {
+      onRepairPointFault(ptId);
+      setRouteFeedback({
+        type: 'SUCCESS',
+        text: `S&T Maintenance restored point detection on ${ptId}. Routes unlocked for interlocking.`,
+      });
+    },
     onAuthorizeCallingOn: handleDiagramCallingOn,
-    onRepairSignalFault,
+    onRepairSignalFault: (sigId: string) => {
+      onRepairSignalFault(sigId);
+      setRouteFeedback({
+        type: 'SUCCESS',
+        text: `S&T Maintenance cleared relay/lamp fault on ${sigId}.`,
+      });
+    },
     onToggleCircuitBlock: (cid: string) => {
       const res = onToggleCircuitBlock(cid);
       if (res && res.error) setRouteFeedback({ type: 'ERROR', text: res.error });
@@ -359,11 +504,31 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
     ? KZJ_ROUTES.find((r) => r.id === selectedTrain.currentRouteId)
     : null;
 
+  const selectedTrainArrivalRouteId = selectedTrain
+    ? selectedTrain.direction === 'DOWN'
+      ? (platformAllocations[selectedTrain.id] || selectedTrain.assignedPlatform) === 'PF-4'
+        ? 'R_DN_HOME_PF4'
+        : 'R_DN_HOME_PF3'
+      : (platformAllocations[selectedTrain.id] || selectedTrain.assignedPlatform) === 'PF-1'
+      ? 'R_UP_HOME_PF1'
+      : 'R_UP_HOME_PF2'
+    : 'R_DN_HOME_PF3';
+
+  const selectedTrainDepartureRouteId = selectedTrain
+    ? (platformAllocations[selectedTrain.id] || selectedTrain.assignedPlatform) === 'PF-1'
+      ? 'R_UP_START_PF1'
+      : (platformAllocations[selectedTrain.id] || selectedTrain.assignedPlatform) === 'PF-2'
+      ? 'R_UP_START_PF2'
+      : (platformAllocations[selectedTrain.id] || selectedTrain.assignedPlatform) === 'PF-4'
+      ? 'R_DN_START_PF4'
+      : 'R_DN_START_PF3'
+    : 'R_DN_START_PF3';
+
   return (
     <div className="w-screen h-screen overflow-hidden bg-[#070B12] text-slate-100 flex flex-col">
       {/* ZONE 1: CONTROL ROOM TOP BAR */}
-      <header className="h-14 shrink-0 bg-[#0B111C]/95 backdrop-blur-md border-b border-slate-800 px-3 sm:px-5 flex items-center justify-between gap-4 z-30">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="h-14 shrink-0 bg-[#0B111C]/95 backdrop-blur-md border-b border-slate-800 px-3 sm:px-5 flex items-center justify-between gap-3 z-30">
+        <div className="flex items-center gap-2.5 min-w-0">
           <span className="font-display text-xl font-bold tracking-wide text-slate-50 whitespace-nowrap shrink-0">
             RailSanchalan
           </span>
@@ -375,22 +540,54 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
               if (t && career.xp >= t.requiredXp) onSelectTier(t);
             }}
             aria-label="Active station posting"
-            className="bg-[#11192A] border border-slate-700/80 rounded-lg px-2.5 py-1 text-xs font-semibold text-amber-400 truncate max-w-[200px]"
+            className="bg-[#11192A] border border-slate-700/80 rounded-lg px-2.5 py-1 text-xs font-semibold text-amber-400 truncate max-w-[190px]"
           >
             {STATION_TIERS.map((st) => (
               <option key={st.id} value={st.id} disabled={career.xp < st.requiredXp}>
-                {st.stationName} ({st.stationCode}) {career.xp < st.requiredXp ? `[${st.requiredXp} XP]` : ''}
+                {st.stationName} ({st.stationCode}){' '}
+                {career.xp < st.requiredXp ? `[${st.requiredXp} XP]` : ''}
               </option>
             ))}
           </select>
         </div>
 
-        <div className="flex items-center gap-2 sm:gap-3 text-xs shrink-0">
+        <div className="flex items-center gap-2 text-xs shrink-0">
+          {/* Beginner Mode vs Advanced Mode Segmented Switch */}
+          <div
+            className="hidden sm:flex items-center bg-[#101827] border border-slate-800 rounded-lg p-0.5 text-[11px]"
+            title="Switch between plain-English Beginner Mode and technical Railway Codes"
+          >
+            <button
+              type="button"
+              onClick={() => onChangeOperatingMode('BEGINNER')}
+              className={`px-2.5 py-1 rounded-md font-semibold whitespace-nowrap transition-colors ${
+                operatingMode === 'BEGINNER'
+                  ? 'bg-emerald-600 text-white'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              Beginner
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeOperatingMode('ADVANCED')}
+              className={`px-2.5 py-1 rounded-md font-semibold whitespace-nowrap transition-colors ${
+                operatingMode === 'ADVANCED'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              Advanced
+            </button>
+          </div>
+
           {/* Date & Live Simulation Clock */}
-          <div className="hidden md:flex items-center gap-2 bg-[#101827] border border-slate-800 rounded-lg px-3 py-1 font-mono tabular-nums text-slate-200">
+          <div className="hidden md:flex items-center gap-2 bg-[#101827] border border-slate-800 rounded-lg px-3 py-1 font-mono tabular-nums text-slate-200 whitespace-nowrap">
             <span className="text-slate-400">06 Dec 2026</span>
             <span className="text-slate-600">·</span>
-            <span className="font-semibold text-amber-300">{formatRailwayClock(simClockSeconds)} IST</span>
+            <span className="font-semibold text-amber-300">
+              {formatRailwayClock(simClockSeconds)} IST
+            </span>
           </div>
 
           {/* Weather Selector */}
@@ -398,7 +595,7 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
             value={weather}
             onChange={(e) => onChangeWeather(e.target.value as WeatherMode)}
             aria-label="Weather condition"
-            className="bg-[#101827] border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-slate-200 hidden sm:block"
+            className="bg-[#101827] border border-slate-800 rounded-lg px-2 py-1 text-xs text-slate-200 hidden lg:block"
           >
             <option value="CLEAR">Clear Sky</option>
             <option value="LIGHT_RAIN">Light Rain</option>
@@ -410,26 +607,32 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
           </select>
 
           {/* Operational Status */}
-          <div className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#101827] border border-slate-800">
+          <div className="hidden xl:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#101827] border border-slate-800 whitespace-nowrap">
             <span className={`w-2 h-2 rounded-full ${operationalStatus.dot}`} />
-            <span className={`font-semibold ${operationalStatus.tone}`}>{operationalStatus.label}</span>
+            <span className={`font-semibold ${operationalStatus.tone}`}>
+              {operationalStatus.label}
+            </span>
           </div>
 
           {/* Player Rank */}
-          <div className="hidden xl:flex items-center gap-1.5 text-xs text-slate-300 font-mono whitespace-nowrap">
+          <div className="hidden 2xl:flex items-center gap-1.5 text-xs text-slate-300 font-mono whitespace-nowrap">
             <span>{career.smRank}</span>
             <span className="text-slate-600">·</span>
             <span className="text-emerald-400 font-semibold">{career.xp} XP</span>
           </div>
 
-          {/* Pause / Mute Quick Controls */}
+          {/* Mute / Pause */}
           <button
             type="button"
             onClick={onToggleMute}
             className="p-1.5 rounded-lg bg-[#101827] border border-slate-800 hover:border-slate-600 text-slate-200"
             title={muted ? 'Unmute Audio' : 'Mute Audio'}
           >
-            {muted ? <VolumeX className="w-4 h-4 text-slate-400" /> : <Volume2 className="w-4 h-4 text-emerald-400" />}
+            {muted ? (
+              <VolumeX className="w-4 h-4 text-slate-400" />
+            ) : (
+              <Volume2 className="w-4 h-4 text-emerald-400" />
+            )}
           </button>
 
           <button
@@ -438,7 +641,11 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
             className="p-1.5 rounded-lg bg-[#101827] border border-slate-800 hover:border-slate-600 text-slate-200"
             title={paused ? 'Resume Simulation' : 'Pause Simulation'}
           >
-            {paused ? <Play className="w-4 h-4 text-emerald-400" /> : <Pause className="w-4 h-4 text-amber-400" />}
+            {paused ? (
+              <Play className="w-4 h-4 text-emerald-400" />
+            ) : (
+              <Pause className="w-4 h-4 text-amber-400" />
+            )}
           </button>
 
           {/* Notifications Popover Trigger */}
@@ -512,7 +719,7 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
 
       {/* MIDDLE BODY: LEFT NAV + CENTRAL WORKSPACE + RIGHT INFO PANEL */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* ZONE 2: LEFT NAVIGATION */}
+        {/* ZONE 2: LEFT NAVIGATION (Exact 10 Control Sections) */}
         <aside
           className={`shrink-0 bg-[#0A101B] border-r border-slate-800 flex flex-col transition-all duration-150 ${
             leftCollapsed ? 'w-14' : 'w-56'
@@ -528,7 +735,11 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
               className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white ml-auto"
               title={leftCollapsed ? 'Expand Navigation' : 'Collapse Navigation'}
             >
-              {leftCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+              {leftCollapsed ? (
+                <PanelLeftOpen className="w-4 h-4" />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" />
+              )}
             </button>
           </div>
 
@@ -569,8 +780,106 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
           )}
         </aside>
 
-        {/* ZONE 3: CENTRAL WORKSPACE (Live Track Diagram Centrepiece + Subviews) */}
-        <main className="flex-1 min-w-0 flex flex-col p-3 gap-3 overflow-hidden bg-[#070B12]">
+        {/* ZONE 3: CENTRAL WORKSPACE */}
+        <main className="flex-1 min-w-0 flex flex-col p-3 gap-2.5 overflow-hidden bg-[#070B12]">
+          {/* PERSISTENT STATION MASTER QUICK ACTIONS BAR */}
+          <div className="shrink-0 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                const arriving = approachingTrains.find(
+                  (t) => Math.abs(t.distanceKm - selectedTier.km) > 0.25
+                );
+                if (arriving) onSelectTrain(arriving.id);
+                setRightTab('TRAIN_INFO');
+                setSection('LIVE_DIAGRAM');
+              }}
+              className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-amber-500 text-slate-200 text-[11px] font-semibold whitespace-nowrap shrink-0"
+            >
+              Manage Arrivals
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const atPf = approachingTrains.find(
+                  (t) => Math.abs(t.distanceKm - selectedTier.km) <= 0.25
+                );
+                if (atPf) onSelectTrain(atPf.id);
+                setRightTab('TRAIN_INFO');
+                setSection('LIVE_DIAGRAM');
+              }}
+              className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-amber-500 text-slate-200 text-[11px] font-semibold whitespace-nowrap shrink-0"
+            >
+              Manage Departures
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection('PLATFORM_MANAGEMENT')}
+              className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-amber-500 text-slate-200 text-[11px] font-semibold whitespace-nowrap shrink-0"
+            >
+              Assign Platform
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedTrain) {
+                  const isAtPf =
+                    Math.abs(selectedTrain.distanceKm - selectedTier.km) <= 0.25;
+                  handleLockRouteAction(
+                    isAtPf ? selectedTrainDepartureRouteId : selectedTrainArrivalRouteId
+                  );
+                }
+                setSection('LIVE_DIAGRAM');
+              }}
+              className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-amber-500 text-amber-300 text-[11px] font-semibold whitespace-nowrap shrink-0"
+            >
+              Lock Route
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection('SIGNAL_CONTROL')}
+              className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-emerald-500 text-emerald-300 text-[11px] font-semibold whitespace-nowrap shrink-0"
+            >
+              Control Signals
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection('POINT_CONTROL')}
+              className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-amber-500 text-slate-200 text-[11px] font-semibold whitespace-nowrap shrink-0"
+            >
+              Control Points
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (section === 'LIVE_DIAGRAM') {
+                  setShowWalkieDrawer((v) => !v);
+                } else {
+                  setSection('WALKIE_TALKIE');
+                }
+              }}
+              className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold whitespace-nowrap shrink-0 flex items-center gap-1 ${
+                showWalkieDrawer && section === 'LIVE_DIAGRAM'
+                  ? 'bg-amber-500 border-amber-400 text-slate-950 font-bold'
+                  : 'bg-[#0E1523] border-slate-800 hover:border-amber-500 text-slate-200'
+              }`}
+            >
+              <Radio className="w-3.5 h-3.5" />
+              <span>
+                {showWalkieDrawer && section === 'LIVE_DIAGRAM'
+                  ? 'Hide Walkie-Talkie'
+                  : 'Open Walkie-Talkie'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection('TIMETABLE')}
+              className="px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 hover:border-amber-500 text-slate-200 text-[11px] font-semibold whitespace-nowrap shrink-0"
+            >
+              View Timetable
+            </button>
+          </div>
+
           {activeScenario && (
             <div className="shrink-0 px-3.5 py-2 rounded-lg bg-[#101827] border border-amber-500/40 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div>
@@ -580,8 +889,8 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
                 <span className="text-slate-100 font-semibold">{activeScenario.title}</span>
               </div>
               <div className="font-mono tabular-nums text-slate-300">
-                Handled: {interlocking.trainsHandled}/{activeScenario.targetTrainsHandled} · Overtakes:{' '}
-                {interlocking.overtakesCompleted}/{activeScenario.targetOvertakes}
+                Handled: {interlocking.trainsHandled}/{activeScenario.targetTrainsHandled} ·
+                Overtakes: {interlocking.overtakesCompleted}/{activeScenario.targetOvertakes}
               </div>
             </div>
           )}
@@ -594,6 +903,7 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
                     interlocking={interlocking}
                     trains={trains}
                     selectedTier={selectedTier}
+                    operatingMode={operatingMode}
                     selectedTrainId={selectedTrain?.id || null}
                     selectedPlatformId={selectedPlatformId}
                     selectedSignalId={selectedSignalId}
@@ -601,18 +911,46 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
                     routeFeedback={routeFeedback}
                     show3dPreview={show3dPreview}
                     onToggle3dPreview={() => setShow3dPreview((v) => !v)}
-                    onSelectTrain={(id) => onSelectTrain(id)}
+                    onSelectTrain={(id) => {
+                      onSelectTrain(id);
+                      setRightTab('TRAIN_INFO');
+                      setRightCollapsed(false);
+                    }}
                     onSelectPlatform={(pfId) => setSelectedPlatformId(pfId)}
-                    onSelectSignal={(sigId) => setSelectedSignalId(sigId)}
+                    onSelectSignal={(sigId) => {
+                      setSelectedSignalId(sigId);
+                      setRightTab('SIGNAL_CONTROL');
+                      setRightCollapsed(false);
+                    }}
                     onTogglePoint={handleDiagramPointToggle}
-                    onRequestDirectRoute={handleDirectRouteRequest}
+                    onRequestRouteLock={handleDiagramRouteLock}
+                    onRequestSignalClearance={handleClearSignalAction}
+                    onSetSignalDanger={handleSetSignalDangerAction}
                     onAuthorizeCallingOn={handleDiagramCallingOn}
-                    onRepairSignalFault={onRepairSignalFault}
+                    onRepairSignalFault={sharedViewProps.onRepairSignalFault}
                   />
                 </div>
 
+                {/* Non-blocking Docked Walkie-Talkie Drawer beside Live Track Diagram */}
+                {showWalkieDrawer && (
+                  <div className="w-full lg:w-[345px] shrink-0 overflow-y-auto">
+                    <WalkieTalkieRadio
+                      messages={radioMessages}
+                      trains={trains}
+                      selectedTrainId={selectedTrain?.id || null}
+                      onSelectTrain={onSelectTrain}
+                      role="STATION_MASTER"
+                      callsign={career.callsign}
+                      stationName={selectedTier.stationName}
+                      stationCode={selectedTier.stationCode}
+                      onSend={onSendRadio}
+                      onClose={() => setShowWalkieDrawer(false)}
+                    />
+                  </div>
+                )}
+
                 {/* Optional Toggleable Live 3D Station Camera Viewport Dock */}
-                {show3dPreview && (
+                {show3dPreview && !showWalkieDrawer && (
                   <div className="w-full lg:w-[340px] h-64 lg:h-auto shrink-0 bg-[#0B111C] border border-slate-800 rounded-xl overflow-hidden flex flex-col">
                     <div className="px-3 py-2 bg-[#0F1624] border-b border-slate-800 flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
@@ -649,188 +987,326 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
                   </div>
                 )}
               </>
-            ) : section === 'OPERATIONS_OVERVIEW' ? (
+            ) : section === 'LIVE_OPERATIONS' ? (
               <div className="flex-1 min-w-0 min-h-0">
-                <OperationsOverviewView {...sharedViewProps} />
+                <LiveOperationsView {...sharedViewProps} />
               </div>
-            ) : section === 'TRAIN_MOVEMENTS' ? (
+            ) : section === 'SIGNAL_CONTROL' ? (
               <div className="flex-1 min-w-0 min-h-0">
-                <TrainMovementsView {...sharedViewProps} />
+                <SignalControlView {...sharedViewProps} />
+              </div>
+            ) : section === 'POINT_CONTROL' ? (
+              <div className="flex-1 min-w-0 min-h-0">
+                <PointControlView {...sharedViewProps} />
+              </div>
+            ) : section === 'TRAIN_MANAGEMENT' ? (
+              <div className="flex-1 min-w-0 min-h-0">
+                <TrainManagementView {...sharedViewProps} />
               </div>
             ) : section === 'PLATFORM_MANAGEMENT' ? (
               <div className="flex-1 min-w-0 min-h-0">
                 <PlatformManagementView {...sharedViewProps} />
               </div>
-            ) : section === 'SIGNALS_POINTS' ? (
-              <div className="flex-1 min-w-0 min-h-0">
-                <SignalsAndPointsView {...sharedViewProps} />
-              </div>
             ) : section === 'TIMETABLE' ? (
               <div className="flex-1 min-w-0 min-h-0">
                 <TimetableView {...sharedViewProps} />
               </div>
-            ) : section === 'COMMUNICATION' ? (
+            ) : section === 'WALKIE_TALKIE' ? (
               <div className="flex-1 min-w-0 min-h-0">
-                <CommunicationCentreView {...sharedViewProps} />
+                <WalkieTalkieView {...sharedViewProps} />
               </div>
             ) : section === 'INCIDENTS' ? (
               <div className="flex-1 min-w-0 min-h-0">
                 <IncidentsView {...sharedViewProps} />
               </div>
-            ) : section === 'REPORTS' ? (
-              <div className="flex-1 min-w-0 min-h-0">
-                <ReportsView {...sharedViewProps} />
-              </div>
             ) : (
               <div className="flex-1 min-w-0 min-h-0">
-                <CareerModeView {...sharedViewProps} />
+                <ReportsView {...sharedViewProps} />
               </div>
             )}
           </div>
         </main>
 
-        {/* ZONE 4: RIGHT INFORMATION PANEL (Collapsible) */}
+        {/* ZONE 4: RIGHT INFORMATION PANEL (Smart Train Details + Signal Control Panel) */}
         <aside
           className={`shrink-0 bg-[#0A101B] border-l border-slate-800 flex flex-col transition-all duration-150 ${
-            rightCollapsed ? 'w-11' : 'w-80 xl:w-[340px]'
+            rightCollapsed ? 'w-11' : 'w-80 xl:w-[356px]'
           }`}
         >
-          <div className="p-2.5 border-b border-slate-800 flex items-center justify-between">
+          <div className="p-2 border-b border-slate-800 flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => setRightCollapsed((c) => !c)}
-              className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white"
+              className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white shrink-0"
               title={rightCollapsed ? 'Expand Information Panel' : 'Collapse Information Panel'}
             >
-              {rightCollapsed ? <PanelRightOpen className="w-4 h-4" /> : <PanelRightClose className="w-4 h-4" />}
+              {rightCollapsed ? (
+                <PanelRightOpen className="w-4 h-4" />
+              ) : (
+                <PanelRightClose className="w-4 h-4" />
+              )}
             </button>
             {!rightCollapsed && (
-              <span className="text-xs font-semibold text-slate-200">Train & Dispatch Info</span>
+              <div className="flex-1 grid grid-cols-2 gap-1 bg-[#0E1523] border border-slate-800 rounded-lg p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setRightTab('TRAIN_INFO')}
+                  className={`py-1 rounded font-semibold transition-colors ${
+                    rightTab === 'TRAIN_INFO'
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Train Info
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRightTab('SIGNAL_CONTROL')}
+                  className={`py-1 rounded font-semibold transition-colors ${
+                    rightTab === 'SIGNAL_CONTROL'
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Signal ({selectedSignalId})
+                </button>
+              </div>
             )}
           </div>
 
           {!rightCollapsed && (
-            <div className="flex-1 overflow-y-auto p-3 space-y-3.5 text-xs">
-              {/* Selected Train Complete Details (All 14 Required Fields) */}
-              <div className="bg-[#0E1523] border border-slate-800 rounded-xl p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-mono font-bold text-amber-400">
-                    SELECTED TRAIN
-                  </span>
-                  {selectedTrain && (
-                    <span className="font-mono text-[11px] text-slate-400">
-                      P{selectedTrain.priority} · {selectedTrain.locoId}
+            <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
+              {rightTab === 'SIGNAL_CONTROL' ? (
+                <>
+                  {/* Quick Signal Selector Pills inside Right Panel */}
+                  <div className="grid grid-cols-4 gap-1">
+                    {interlocking.signals.map((sig) => {
+                      const awaiting = Boolean(sig.lockedRouteId && sig.aspect === 'RED' && !sig.faulted);
+                      return (
+                        <button
+                          key={sig.id}
+                          type="button"
+                          onClick={() => setSelectedSignalId(sig.id)}
+                          className={`py-1 px-1.5 rounded text-[11px] font-mono font-bold border transition-colors ${
+                            selectedSignalId === sig.id
+                              ? 'bg-amber-500 border-amber-400 text-slate-950'
+                              : awaiting
+                              ? 'bg-amber-500/20 border-amber-500/60 text-amber-200'
+                              : 'bg-[#0E1523] border-slate-800 text-slate-300 hover:border-slate-600'
+                          }`}
+                        >
+                          {sig.id}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <SignalControlPanel
+                    interlocking={interlocking}
+                    signalId={selectedSignalId}
+                    operatingMode={operatingMode}
+                    compact
+                    lastValidationMessage={routeFeedback}
+                    onLockRoute={handleLockRouteAction}
+                    onClearSignal={handleClearSignalAction}
+                    onSetSignalDanger={handleSetSignalDangerAction}
+                    onCancelRoute={handleCancelRouteAction}
+                    onAuthorizeCallingOn={handleDiagramCallingOn}
+                    onRepairSignalFault={sharedViewProps.onRepairSignalFault}
+                  />
+                </>
+              ) : (
+                /* Selected Train Complete Details + Smart Action Buttons */
+                <div className="bg-[#0E1523] border border-slate-800 rounded-xl p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-mono font-bold text-amber-400">
+                      SELECTED TRAIN
                     </span>
+                    {selectedTrain && (
+                      <span className="font-mono text-[11px] text-slate-400">
+                        P{selectedTrain.priority} · {selectedTrain.locoId}
+                      </span>
+                    )}
+                  </div>
+
+                  {selectedTrain && selectedIdentity.valid ? (
+                    <>
+                      <div>
+                        <div className="font-display text-lg font-bold text-slate-50 leading-tight">
+                          {selectedIdentity.trainNumber} – {selectedIdentity.trainName}
+                        </div>
+                        <div className="text-[11px] text-slate-400 mt-0.5">
+                          {selectedTrain.locoPilotName} ({selectedTrain.locoPilotShed})
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 pt-2 border-t border-slate-800 text-[11px]">
+                        <div>
+                          <span className="text-slate-400">Category:</span>{' '}
+                          <span className="text-slate-100 font-medium">
+                            {selectedTrain.category}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">Direction:</span>{' '}
+                          <span className="text-slate-100 font-mono">
+                            {selectedTrain.direction}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">Origin:</span>{' '}
+                          <span className="text-slate-100">{selectedTrain.originName}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">Destination:</span>{' '}
+                          <span className="text-slate-100">{selectedTrain.destinationName}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">Location:</span>{' '}
+                          <span className="text-slate-100 font-mono">
+                            {Math.abs(selectedTrain.distanceKm - selectedTier.km).toFixed(1)} km (
+                            {selectedTrain.currentCircuitId || 'Corridor'})
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">Platform:</span>{' '}
+                          <span className="text-emerald-400 font-mono font-bold">
+                            {platformAllocations[selectedTrain.id] ||
+                              selectedTrain.assignedPlatform}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">Arr / Dep:</span>{' '}
+                          <span className="text-sky-300 font-mono tabular-nums">
+                            {selectedTrain.scheduledArrival} / {selectedTrain.scheduledDeparture}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">Delay:</span>{' '}
+                          <span
+                            className={`font-mono ${
+                              selectedTrain.delayMin > 0 ? 'text-amber-400' : 'text-emerald-400'
+                            }`}
+                          >
+                            {selectedTrain.delayMin > 0
+                              ? `+${selectedTrain.delayMin} min`
+                              : 'On Time'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">Signal:</span>{' '}
+                          <span className="text-slate-100 font-mono">
+                            {currentTrainSignal
+                              ? `${currentTrainSignal.id} (${currentTrainSignal.aspect})`
+                              : selectedTrain.currentAspect}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">Route:</span>{' '}
+                          <span className="text-slate-100 font-mono">
+                            {currentTrainRoute ? currentTrainRoute.id : 'None Locked'}
+                          </span>
+                        </div>
+                        <div className="col-span-2">
+                          <span className="text-slate-400">Status:</span>{' '}
+                          <span className="text-amber-300 font-semibold">
+                            {selectedTrain.status.replace(/_/g, ' ')} ·{' '}
+                            {Math.round(selectedTrain.speedKmh)} km/h
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Quick Platform Allocation */}
+                      <div className="pt-2 border-t border-slate-800 space-y-1.5">
+                        <div className="text-[11px] font-semibold text-slate-300">
+                          Assign Compatible Platform
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {(selectedTrain.direction === 'DOWN'
+                            ? ['PF-3', 'PF-4']
+                            : ['PF-2', 'PF-1']
+                          ).map((pfId) => {
+                            const assigned =
+                              (platformAllocations[selectedTrain.id] ||
+                                selectedTrain.assignedPlatform) === pfId;
+                            return (
+                              <button
+                                key={pfId}
+                                type="button"
+                                onClick={() => onAllocatePlatform(selectedTrain.id, pfId)}
+                                className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold border transition-colors ${
+                                  assigned
+                                    ? 'bg-emerald-600/25 border-emerald-500 text-emerald-200'
+                                    : 'bg-[#090D16] border-slate-700 hover:border-amber-500 text-slate-200'
+                                }`}
+                              >
+                                {pfId} {pfId === 'PF-4' || pfId === 'PF-1' ? '(Loop)' : '(Main)'}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Smart Train Actions (Route Lock, Clear Signal, Contact Crew) */}
+                      <div className="pt-2 border-t border-slate-800 grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleLockRouteAction(selectedTrainArrivalRouteId)}
+                          className="py-1.5 px-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold"
+                        >
+                          Lock Arrival Route
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleLockRouteAction(selectedTrainDepartureRouteId)}
+                          className="py-1.5 px-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold"
+                        >
+                          Lock Departure
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onSendRadio(
+                              'CH-2 Loco Pilot VHF',
+                              `SM ${selectedTier.stationCode} calling ${selectedTrain.trainNumber} (${selectedTrain.locoPilotName}): Confirm platform ${
+                                platformAllocations[selectedTrain.id] ||
+                                selectedTrain.assignedPlatform
+                              } and observe Home signal, over.`,
+                              'NORMAL',
+                              selectedTrain.trainNumber,
+                              'LOCO_PILOT'
+                            )
+                          }
+                          className="py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-[11px] font-semibold flex items-center justify-center gap-1"
+                        >
+                          <PhoneCall className="w-3 h-3 text-amber-400" />
+                          <span>Call Loco Pilot</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onSendRadio(
+                              'CH-3 Section Control',
+                              `SM ${selectedTier.stationCode} to Section Control: Updating priority path for ${selectedTrain.trainNumber} (${selectedTrain.name}), over.`,
+                              'NORMAL',
+                              selectedTrain.trainNumber,
+                              'CONTROL_ROOM'
+                            )
+                          }
+                          className="py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-[11px] font-semibold flex items-center justify-center gap-1"
+                        >
+                          <PhoneCall className="w-3 h-3 text-sky-400" />
+                          <span>Control Room</span>
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-slate-400">
+                      Select an active train on the diagram to inspect details.
+                    </p>
                   )}
                 </div>
-
-                {selectedTrain && selectedIdentity.valid ? (
-                  <>
-                    <div>
-                      <div className="font-display text-lg font-bold text-slate-50 leading-tight">
-                        {selectedIdentity.trainNumber} – {selectedIdentity.trainName}
-                      </div>
-                      <div className="text-[11px] text-slate-400 mt-0.5">
-                        {selectedTrain.locoPilotName} ({selectedTrain.locoPilotShed})
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 pt-2 border-t border-slate-800 text-[11px]">
-                      <div>
-                        <span className="text-slate-400">Category:</span>{' '}
-                        <span className="text-slate-100 font-medium">{selectedTrain.category}</span>
-                      </div>
-                      <div>
-                        <span className="text-slate-400">Direction:</span>{' '}
-                        <span className="text-slate-100 font-mono">{selectedTrain.direction}</span>
-                      </div>
-                      <div>
-                        <span className="text-slate-400">Origin:</span>{' '}
-                        <span className="text-slate-100">{selectedTrain.originName}</span>
-                      </div>
-                      <div>
-                        <span className="text-slate-400">Destination:</span>{' '}
-                        <span className="text-slate-100">{selectedTrain.destinationName}</span>
-                      </div>
-                      <div>
-                        <span className="text-slate-400">Location:</span>{' '}
-                        <span className="text-slate-100 font-mono">
-                          {Math.abs(selectedTrain.distanceKm - selectedTier.km).toFixed(1)} km ({selectedTrain.currentCircuitId || 'Main Corridor'})
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-slate-400">Platform:</span>{' '}
-                        <span className="text-emerald-400 font-mono font-bold">
-                          {platformAllocations[selectedTrain.id] || selectedTrain.assignedPlatform}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-slate-400">Arr / Dep:</span>{' '}
-                        <span className="text-sky-300 font-mono tabular-nums">
-                          {selectedTrain.scheduledArrival} / {selectedTrain.scheduledDeparture}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-slate-400">Delay:</span>{' '}
-                        <span className={`font-mono ${selectedTrain.delayMin > 0 ? 'text-amber-400' : 'text-emerald-400'}`}>
-                          {selectedTrain.delayMin > 0 ? `+${selectedTrain.delayMin} min` : 'On Time'}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-slate-400">Signal:</span>{' '}
-                        <span className="text-slate-100 font-mono">
-                          {currentTrainSignal ? `${currentTrainSignal.id} (${currentTrainSignal.aspect})` : selectedTrain.currentAspect}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-slate-400">Route:</span>{' '}
-                        <span className="text-slate-100 font-mono">
-                          {currentTrainRoute ? currentTrainRoute.id : 'None Locked'}
-                        </span>
-                      </div>
-                      <div className="col-span-2">
-                        <span className="text-slate-400">Status:</span>{' '}
-                        <span className="text-amber-300 font-semibold">
-                          {selectedTrain.status.replace(/_/g, ' ')} · {Math.round(selectedTrain.speedKmh)} km/h
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Quick Platform Allocation */}
-                    <div className="pt-2 border-t border-slate-800 space-y-1.5">
-                      <div className="text-[11px] font-semibold text-slate-300">
-                        Assign Compatible Platform
-                      </div>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        {(selectedTrain.direction === 'DOWN'
-                          ? ['PF-3', 'PF-4']
-                          : ['PF-2', 'PF-1']
-                        ).map((pfId) => {
-                          const assigned =
-                            (platformAllocations[selectedTrain.id] ||
-                              selectedTrain.assignedPlatform) === pfId;
-                          return (
-                            <button
-                              key={pfId}
-                              type="button"
-                              onClick={() => onAllocatePlatform(selectedTrain.id, pfId)}
-                              className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold border transition-colors ${
-                                assigned
-                                  ? 'bg-emerald-600/25 border-emerald-500 text-emerald-200'
-                                  : 'bg-[#090D16] border-slate-700 hover:border-amber-500 text-slate-200'
-                              }`}
-                            >
-                              {pfId} {pfId === 'PF-4' || pfId === 'PF-1' ? '(Loop)' : '(Main)'}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </>
-                ) : (
-                  <p className="text-slate-400">Unknown Train – Identity Pending. Select an active train on the diagram.</p>
-                )}
-              </div>
+              )}
 
               {/* AI Dispatch Recommendations */}
               <div className="bg-[#0E1523] border border-slate-800 rounded-xl p-3.5 space-y-2">
@@ -845,7 +1321,9 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
                     <div className="font-semibold text-slate-100">{adv.title}</div>
                     <p className="text-[11px] text-slate-400">{adv.explanation}</p>
                     {adv.suggestedAction && (
-                      <p className="text-[11px] text-emerald-300 font-medium">{adv.suggestedAction}</p>
+                      <p className="text-[11px] text-emerald-300 font-medium">
+                        {adv.suggestedAction}
+                      </p>
                     )}
                   </div>
                 ))}
@@ -861,7 +1339,10 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
                     <button
                       key={tr.id}
                       type="button"
-                      onClick={() => onSelectTrain(tr.id)}
+                      onClick={() => {
+                        onSelectTrain(tr.id);
+                        setRightTab('TRAIN_INFO');
+                      }}
                       className={`w-full text-left p-2 rounded-lg border text-[11px] flex items-center justify-between transition-colors ${
                         selectedTrain?.id === tr.id
                           ? 'bg-amber-500/15 border-amber-500 text-slate-50'
@@ -882,36 +1363,36 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
         </aside>
       </div>
 
-      {/* ZONE 5: BOTTOM ACTIVITY PANEL (Collapsible) */}
+      {/* ZONE 5: BOTTOM ACTIVITY PANEL (Exact Filter Tabs: All, Incoming Calls, Arrivals, Departures, Signals, Warnings) */}
       <section
         className={`shrink-0 bg-[#0A101B] border-t border-slate-800 flex flex-col transition-all duration-150 ${
           bottomCollapsed ? 'h-9' : 'h-36'
         }`}
       >
         <div className="h-9 px-4 border-b border-slate-800/80 flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-3">
-            <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+          <div className="flex items-center gap-3 overflow-x-auto">
+            <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0">
               <Activity className="w-3.5 h-3.5 text-amber-400" />
               <span>Station Activity Feed</span>
             </span>
 
             {!bottomCollapsed && (
-              <div className="hidden sm:flex items-center gap-1 text-[11px]">
+              <div className="flex items-center gap-1 text-[11px]">
                 {(
                   [
                     ['ALL', 'All'],
+                    ['INCOMING_CALLS', 'Incoming Calls'],
+                    ['ARRIVAL', 'Arrivals'],
+                    ['DEPARTURE', 'Departures'],
                     ['SIGNAL', 'Signals'],
-                    ['PLATFORM', 'Platforms'],
-                    ['TRAIN', 'Trains'],
-                    ['RADIO', 'Radio'],
                     ['WARNING', 'Warnings'],
-                  ] as Array<['ALL' | ActivityLogEntry['category'], string]>
+                  ] as Array<[ActivityTab, string]>
                 ).map(([id, label]) => (
                   <button
                     key={id}
                     type="button"
                     onClick={() => setActivityFilter(id)}
-                    className={`px-2 py-0.5 rounded font-medium ${
+                    className={`px-2 py-0.5 rounded font-medium whitespace-nowrap shrink-0 ${
                       activityFilter === id
                         ? 'bg-amber-500 text-slate-950 font-semibold'
                         : 'text-slate-400 hover:text-white'
@@ -927,37 +1408,49 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
           <button
             type="button"
             onClick={() => setBottomCollapsed((c) => !c)}
-            className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white"
+            className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white shrink-0"
             title={bottomCollapsed ? 'Expand Activity Log' : 'Collapse Activity Log'}
           >
-            {bottomCollapsed ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            {bottomCollapsed ? (
+              <ChevronUp className="w-4 h-4" />
+            ) : (
+              <ChevronDown className="w-4 h-4" />
+            )}
           </button>
         </div>
 
         {!bottomCollapsed && (
           <div className="flex-1 overflow-y-auto px-4 py-1.5 space-y-1 text-xs font-mono">
-            {filteredActivities
-              .slice(-16)
-              .reverse()
-              .map((act) => (
-                <div key={act.id} className="flex items-start gap-2.5 text-[11px]">
-                  <span className="text-slate-500 tabular-nums shrink-0">{act.timestamp}</span>
-                  <span
-                    className={`shrink-0 font-bold ${
-                      act.category === 'WARNING'
-                        ? 'text-red-400'
-                        : act.category === 'SIGNAL'
-                        ? 'text-amber-400'
-                        : act.category === 'PLATFORM'
-                        ? 'text-emerald-400'
-                        : 'text-sky-400'
-                    }`}
-                  >
-                    [{act.category}]
-                  </span>
-                  <span className="text-slate-200">{act.text}</span>
-                </div>
-              ))}
+            {filteredActivities.length === 0 ? (
+              <div className="text-[11px] text-slate-500 py-2">
+                No entries recorded for this filter yet.
+              </div>
+            ) : (
+              filteredActivities
+                .slice(-18)
+                .reverse()
+                .map((act) => (
+                  <div key={act.id} className="flex items-start gap-2.5 text-[11px]">
+                    <span className="text-slate-500 tabular-nums shrink-0">{act.timestamp}</span>
+                    <span
+                      className={`shrink-0 font-bold ${
+                        act.category === 'WARNING'
+                          ? 'text-red-400'
+                          : act.category === 'SIGNAL'
+                          ? 'text-amber-400'
+                          : act.category === 'ARRIVAL' || act.category === 'PLATFORM'
+                          ? 'text-emerald-400'
+                          : act.category === 'DEPARTURE'
+                          ? 'text-sky-300'
+                          : 'text-amber-300'
+                      }`}
+                    >
+                      [{act.category}]
+                    </span>
+                    <span className="text-slate-200">{act.text}</span>
+                  </div>
+                ))
+            )}
           </div>
         )}
       </section>
@@ -980,6 +1473,34 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
             </div>
 
             <div className="space-y-3 text-xs">
+              <div>
+                <label className="block text-slate-400 mb-1">Interface Mode</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onChangeOperatingMode('BEGINNER')}
+                    className={`py-2 rounded-lg font-semibold ${
+                      operatingMode === 'BEGINNER'
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-800 text-slate-200'
+                    }`}
+                  >
+                    Beginner Mode (Plain Labels)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeOperatingMode('ADVANCED')}
+                    className={`py-2 rounded-lg font-semibold ${
+                      operatingMode === 'ADVANCED'
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'bg-slate-800 text-slate-200'
+                    }`}
+                  >
+                    Advanced Mode (Railway Codes)
+                  </button>
+                </div>
+              </div>
+
               <div>
                 <label className="block text-slate-400 mb-1">Signalling System</label>
                 <div className="grid grid-cols-2 gap-2">
@@ -1027,7 +1548,9 @@ export const ControlRoomWorkspace: React.FC<ControlRoomWorkspaceProps> = ({
               </div>
 
               <div>
-                <label className="block text-slate-400 mb-1">Time of Day Lighting (3D Station)</label>
+                <label className="block text-slate-400 mb-1">
+                  Time of Day Lighting (3D Station)
+                </label>
                 <div className="grid grid-cols-3 gap-1.5">
                   {(['DAWN', 'MORNING', 'DAY', 'GOLDEN', 'NIGHT', 'MIDNIGHT'] as TimeOfDay[]).map(
                     (t) => (

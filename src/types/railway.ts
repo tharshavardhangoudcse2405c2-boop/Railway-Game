@@ -17,9 +17,17 @@ export type GameMode =
   | 'SCENARIO'
   | 'TRAINING';
 
-export type SignalAspect = 'RED' | 'YELLOW' | 'DOUBLE_YELLOW' | 'GREEN' | 'CALLING_ON';
+export type SignalAspect =
+  | 'RED'
+  | 'YELLOW'
+  | 'DOUBLE_YELLOW'
+  | 'GREEN'
+  | 'CALLING_ON'
+  | 'SHUNT_PROCEED';
 
 export type SignallingSystemType = 'MACL_4_ASPECT' | 'ABSOLUTE_BLOCK';
+
+export type OperatingMode = 'BEGINNER' | 'ADVANCED';
 
 export type WeatherMode =
   | 'CLEAR'
@@ -43,16 +51,16 @@ export type LocoDriveType = 'ELECTRIC' | 'DIESEL' | 'EMU';
 export type TrackLane = 'DOWN_MAIN' | 'DOWN_LOOP' | 'UP_MAIN' | 'UP_LOOP' | 'SINGLE_LINE';
 
 export type ControlRoomSection =
+  | 'LIVE_OPERATIONS'
   | 'LIVE_DIAGRAM'
-  | 'OPERATIONS_OVERVIEW'
-  | 'TRAIN_MOVEMENTS'
+  | 'SIGNAL_CONTROL'
+  | 'POINT_CONTROL'
+  | 'TRAIN_MANAGEMENT'
   | 'PLATFORM_MANAGEMENT'
-  | 'SIGNALS_POINTS'
   | 'TIMETABLE'
-  | 'COMMUNICATION'
+  | 'WALKIE_TALKIE'
   | 'INCIDENTS'
-  | 'REPORTS'
-  | 'CAREER_MODE';
+  | 'REPORTS';
 
 export type CoachCategory =
   | 'LHB_EOG'
@@ -219,6 +227,7 @@ export interface ScenarioDef {
   targetTrainsHandled: number;
   targetOvertakes: number;
   initialFaultSignalId?: string;
+  initialFaultPointId?: string;
   initialBlockedCircuitId?: string;
 }
 
@@ -339,23 +348,31 @@ export interface TrackCircuit {
 export interface InterlockingPoint {
   id: string;
   name: string;
+  beginnerLabel?: string;
   x: number;
   y: number;
   position: 'NORMAL' | 'REVERSE';
   lockedByRouteId: string | null;
   dependentTrackId: string;
   detectionVerified?: boolean;
+  faulted?: boolean;
+  faultReason?: string;
 }
 
 export interface InterlockingSignal {
   id: string;
   name: string;
+  beginnerLabel?: string;
+  locationLabel?: string;
   type: 'HOME' | 'STARTER' | 'ADV_STARTER' | 'DISTANT' | 'SHUNT';
   x: number;
   y: number;
   direction: 'RIGHT' | 'LEFT';
   aspect: SignalAspect;
   activeRouteId: string | null;
+  lockedRouteId?: string | null;
+  clearanceStatus?: 'AT_DANGER' | 'ROUTE_LOCKED_AWAITING_CLEARANCE' | 'CLEARED' | 'FAULTED';
+  aheadCircuits?: string[];
   faulted?: boolean;
   faultReason?: string;
   callingOnActive?: boolean;
@@ -365,12 +382,14 @@ export interface InterlockingSignal {
 export interface InterlockingRoute {
   id: string;
   label: string;
+  beginnerLabel?: string;
   signalId: string;
   targetAspect: SignalAspect;
   requiredPoints: Record<string, 'NORMAL' | 'REVERSE'>;
   trackCircuits: string[];
   platform?: string;
   direction: 'DOWN' | 'UP';
+  isShunt?: boolean;
 }
 
 export interface StationTier {
@@ -415,7 +434,7 @@ export interface DispatchAdvice {
 export interface ActivityLogEntry {
   id: string;
   timestamp: string;
-  category: 'SIGNAL' | 'PLATFORM' | 'TRAIN' | 'RADIO' | 'WARNING';
+  category: 'CALL' | 'ARRIVAL' | 'DEPARTURE' | 'SIGNAL' | 'PLATFORM' | 'TRAIN' | 'RADIO' | 'WARNING';
   text: string;
   trainNumber?: string;
 }
